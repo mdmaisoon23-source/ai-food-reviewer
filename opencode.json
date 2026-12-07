@@ -1,0 +1,22 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "opencode/deepseek-v4.1-flash-free",
+  "mcp": {
+    "api": {
+      "type": "local",
+      "command": [
+        "python3",
+        "scripts/api_mcp.py"
+      ],
+      "enabled": true
+    }
+  },
+  "permission": {
+    "edit": "allow",
+    "bash": "allow",
+    "webfetch": "allow",
+    "external_directory": "allow",
+    "task": "allow",
+    "doom_loop": "allow"
+  }
+}
