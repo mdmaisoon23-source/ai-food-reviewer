@@ -126,13 +126,15 @@ def synthesize_voiceover(scenes, language: str, gender: str, out_dir: Path) -> T
     all_attempts: list[tuple[str, Optional[str]]] = []
 
     for scene in scenes:
+        scene_id = scene.id if hasattr(scene, "id") else scene.get("id", "scene")
+        scene_text = scene.text if hasattr(scene, "text") else scene.get("text", "")
         try:
             engine, captions, path, attempts = _synthesize_scene(
-                scene.text, voice, lang, out_dir, scene.id)
+                scene_text, voice, lang, out_dir, scene_id)
         except SceneTTSError as exc:
             all_attempts.extend(exc.attempts)
             # Degradation: substitute silence so the timeline stays intact.
-            path = out_dir / f"{scene.id}.silent.wav"
+            path = out_dir / f"{scene_id}.silent.wav"
             try:
                 _write_silent(path, 0.5)
             except Exception:
@@ -142,7 +144,7 @@ def synthesize_voiceover(scenes, language: str, gender: str, out_dir: Path) -> T
         all_attempts.extend(attempts)
         all_attempts.append((engine, None))
         duration = probe_duration(path)
-        scene_audio.append(SceneAudio(scene.id, path, duration, captions, engine=engine))
+        scene_audio.append(SceneAudio(scene_id, path, duration, captions, engine=engine))
 
     if not scene_audio:
         raise TTSError("all TTS engines failed for every scene", attempts=all_attempts)

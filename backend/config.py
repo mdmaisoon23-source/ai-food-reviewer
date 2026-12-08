@@ -70,3 +70,30 @@ NOMINATIM_MIN_INTERVAL_SEC = float(os.getenv("NOMINATIM_MIN_INTERVAL_SEC", "1.1"
 # ---- Pipeline retry defaults ----
 # Default number of retries (not total attempts) per transient pipeline step.
 STEP_MAX_RETRIES = int(os.getenv("STEP_MAX_RETRIES", "2"))
+
+# ---- Pipeline robustness / concurrency ----
+# Max concurrent local renders (keeps a free 512 MB instance from being OOM-killed).
+MAX_CONCURRENT_RENDERS = int(os.getenv("MAX_CONCURRENT_RENDERS", "1"))
+
+# ---- Cleanup / retention ----
+# Delete job output/temp files older than this many hours (never delete running jobs).
+JOB_RETENTION_HOURS = int(os.getenv("JOB_RETENTION_HOURS", "24"))
+# Background cleanup cadence.
+CLEANUP_INTERVAL_MINUTES = int(os.getenv("CLEANUP_INTERVAL_MINUTES", "30"))
+# Soft cap on total output directory size (MB); oldest deleted first beyond this.
+OUTPUT_MAX_MB = int(os.getenv("OUTPUT_MAX_MB", "400"))
+
+# ---- Render backend ----
+# "local" (default) or "github_actions" (optional delegation, Phase 5).
+RENDER_BACKEND = os.getenv("RENDER_BACKEND", "local").lower()
+
+# ---- GitHub Actions dispatch (optional, only used when RENDER_BACKEND=github_actions) ----
+GITHUB_TOKEN_DISPATCH = os.getenv("GITHUB_TOKEN_DISPATCH", "")
+GITHUB_REPO = os.getenv("GITHUB_REPO", "")
+GITHUB_WORKFLOW_FILE = os.getenv("GITHUB_WORKFLOW_FILE", "generate-review.yml")
+GITHUB_REF = os.getenv("GITHUB_REF", "main")
+ACTIONS_POLL_INTERVAL_SEC = int(os.getenv("ACTIONS_POLL_INTERVAL_SEC", "10"))
+ACTIONS_TIMEOUT_SEC = int(os.getenv("ACTIONS_TIMEOUT_SEC", "900"))
+
+# ---- Testing ----
+TEST_LIVE_NETWORK = os.getenv("TEST_LIVE_NETWORK", "0") == "1"

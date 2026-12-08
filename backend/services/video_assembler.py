@@ -89,7 +89,17 @@ def assemble_video(*, shop_name: str, shop_area: str, title: str, rating: float,
 
     voice_path = concat_audio(scene_audio, work_dir / "voiceover.mp3")
     timeline, t0 = [], 0.0
-    emotions = {s.id: getattr(s, "emotion", "happy") for s in scenes}
+    def _get_attr(obj, name, default):
+        if hasattr(obj, name):
+            return getattr(obj, name)
+        if isinstance(obj, dict):
+            return obj.get(name, default)
+        return default
+
+    emotions = {
+        (_get_attr(s, "id", "intro")): (_get_attr(s, "emotion", "happy"))
+        for s in scenes
+    }
     for sa in scene_audio:
         timeline.append(Timeline(sa.scene_id, t0, t0 + sa.duration, emotions.get(sa.scene_id, "happy")))
         t0 += sa.duration

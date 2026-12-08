@@ -46,14 +46,16 @@ def _valid_script_json() -> str:
 
 # --------------------------------------------------------------------------- no key -> template
 
-def test_no_key_uses_template():
+def test_no_key_uses_template(monkeypatch):
+    monkeypatch.setattr(sg, "LLM_API_KEY", "")
     s = sg.generate_script(_shop(), "english")
     assert s.generator == "template"
     assert s.title and len(s.scenes) == 5
     assert all(sc.text.strip() for sc in s.scenes)
 
 
-def test_template_english_structure():
+def test_template_english_structure(monkeypatch):
+    monkeypatch.setattr(sg, "LLM_API_KEY", "")
     s = sg.generate_script(_shop("X Cafe", "Anna Nagar"), "english")
     assert s.generator == "template"
     assert [sc.id for sc in s.scenes] == ["intro", "entering", "tasting", "verdict", "outro"]
@@ -61,7 +63,8 @@ def test_template_english_structure():
     assert s.hashtags
 
 
-def test_template_tamil_structure():
+def test_template_tamil_structure(monkeypatch):
+    monkeypatch.setattr(sg, "LLM_API_KEY", "")
     s = sg.generate_script(_shop("சென்னை கடை", "Anna Nagar"), "tamil")
     assert s.generator == "template"
     assert s.title
