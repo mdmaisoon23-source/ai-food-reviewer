@@ -22,3 +22,13 @@ Append-only log. Newest entries at the end.
   rendered beyond the frame edges by the current renderer).
 - No source, config, API, database, or runtime behavior changed in Phase 0.
 - Pushed Phase 0 recon and baseline image to `origin/main` in commits `8e7fb91` and `c2842a7`.
+
+## 2026-12-08 — Phase 1: Test scaffolding
+
+- Added `pytest.ini` (testpaths=tests, markers unit/render/network/slow, `--strict-markers`, `--timeout=120`, `-ra`).
+- Added `ruff.toml` (select E/F/B/I, ignore E501, isort known-first-party).
+- Added `backend/requirements-dev.txt` (pytest, pytest-timeout, pytest-cov, respx, ruff, fonttools).
+- Added `tests/conftest.py`: temp data dir, per-test isolated SQLite DB (backend modules reloaded against it), fake clock/sleep, stub TTS (writes tiny WAV via stdlib `wave`), FastAPI TestClient.
+- Added `tests/test_scaffold.py`: trivial pass, `/health` returns 200, isolated DB create/get/404.
+- Verified: `python -m pytest` -> 3 passed. `ruff check` on new files -> clean.
+- Commit `62284ab test: add pytest scaffolding` pushed to `origin/main`.
