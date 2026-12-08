@@ -82,3 +82,8 @@ Append-only log. Newest entries at the end.
 - Updated Frontend `frontend/src/App.jsx` to render the live progress stepper, stage messages, degradation warnings, and error banners.
 - Verified: `python3 -m pytest` -> all 90 tests passed successfully. Frontend successfully rebuilt with Vite.
 - Committed and pushed to `origin/main` (commit `f88f686`).
+
+## 2026-12-08 — Phase 5: GitHub Actions render path & Render delegation (Step 1)
+
+- Updated `render.yaml` and `backend/.env.example` with Phase 5 environment variables (`RENDER_BACKEND`, `GITHUB_TOKEN_DISPATCH`, `GITHUB_REPO`, `GITHUB_WORKFLOW_FILE`, `GITHUB_REF`, `ACTIONS_POLL_INTERVAL_SEC`, `ACTIONS_TIMEOUT_SEC`).
+

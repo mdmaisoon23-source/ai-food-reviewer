@@ -24,5 +24,19 @@ services:
         sync: false
       - key: TALKING_HEAD_TIMEOUT
         value: "1200"
-      - key: AI_WATERMARK
-        value: "true"
+       - key: AI_WATERMARK
+         value: "true"
+       - key: RENDER_BACKEND
+         value: "local"
+       - key: GITHUB_TOKEN_DISPATCH
+         sync: false
+       - key: GITHUB_REPO
+         sync: false
+       - key: GITHUB_WORKFLOW_FILE
+         value: "generate-review.yml"
+       - key: GITHUB_REF
+         value: "main"
+       - key: ACTIONS_POLL_INTERVAL_SEC
+         value: "10"
+       - key: ACTIONS_TIMEOUT_SEC
+         value: "900"
