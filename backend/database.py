@@ -48,12 +48,35 @@ def _conn():
 def init_db() -> None:
     with _conn() as c:
         c.executescript(SCHEMA)
+        _migrate_db(c)
         # Anything left "running" from a previous process can never finish.
         c.execute(
             "UPDATE reviews SET status='failed', error='Server restarted during generation', updated_at=? "
             "WHERE status IN ('queued','running')",
             (time.time(),),
         )
+
+
+# New columns are additive only: existing rows are preserved and never rewritten.
+_MIGRATION_COLUMNS = {
+    "progress_pct": "INTEGER DEFAULT 0",
+    "message": "TEXT",
+    "warnings": "TEXT",            # JSON text array
+    "error_code": "TEXT",
+    "error_message": "TEXT",
+    "started_at": "REAL",
+    "finished_at": "REAL",
+    "render_backend": "TEXT",
+    "remote_run_id": "TEXT",
+    "files_purged": "INTEGER DEFAULT 0",
+}
+
+
+def _migrate_db(c: sqlite3.Connection) -> None:
+    existing = {row["name"] for row in c.execute("PRAGMA table_info(reviews)")}
+    for col, definition in _MIGRATION_COLUMNS.items():
+        if col not in existing:
+            c.execute(f"ALTER TABLE reviews ADD COLUMN {col} {definition}")
 
 
 def create_review(shop_input: str, dishes: str, language: str, character: str) -> str:
