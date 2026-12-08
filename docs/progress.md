@@ -39,3 +39,36 @@ Append-only log. Newest entries at the end.
 - Least-privilege `contents: read`, concurrency groups with cancel-in-progress, per-job `timeout-minutes`.
 - Validated `ci.yml` parses as valid YAML. The backend run could not be observed live (no Actions credentials), per MASTER_PROMPT section 10 Phase 1 step 3.
 - Commit `8e1c76f ci: add CI workflow` pushed to `origin/main`.
+
+## 2026-12-08 — Phase 2: Title bug fix (priority)
+
+- Added `scripts/render_title_preview.py` reproducing the clipped-title bug on all sample titles
+  (short-en, long-en, huge-token, tamil-short, tamil-long, mixed) and saved before-images to
+  `docs/images/title_*_before.png`. Commit `a01e053 test: add title preview script and before-images`.
+- Bundled OFL fonts (~1.8 MB) under `backend/assets/fonts/`: Noto Sans (Latin Bold/Regular),
+  Noto Sans Tamil (Bold/Regular), DejaVu Sans Bold (fallback), with `OFL.txt` and
+  `LICENSE-dejavu.txt`. Commit `484bcd3 feat: bundle OFL fonts for Latin, Tamil, and fallback`.
+- Updated `backend/services/fonts.py`: bundled fonts as primary source with `TITLE_FONT_PATH`/`TAMIL_FONT_PATH`/
+  `FONT_LATIN`/`FONT_TAMIL` overrides, Tamil detection `[\u0B80-\u0BFF]`, per-run font fallback, and raqm
+  detection logged at startup via `LAYOUT_ENGINE`/`font_info()`.
+- Implemented `backend/services/text_layout.py`: `measure_text` (true bbox incl. stroke via `textbbox`),
+  `wrap_text` (grapheme-cluster-safe breaking), `fit_text_to_box` (run-aware, guaranteed non-overflowing,
+  ellipsis truncation on grapheme boundary), `render_fit` (clip-free per-run centered drawing).
+- Added `tests/test_text_layout.py` (17 tests): all sample titles fit inside the box, huge token fits,
+  empty/whitespace safe, Tamil lines never start with a combining mark, shaping test (skips without raqm),
+  60-iteration property loop asserting never overflows.
+- Integrated into `backend/services/video_assembler.py`: title drawn exclusively via `fit_text_to_box` +
+  `render_fit` inside a title safe box (top inset >= 220px, side margin >= 64px, height ~360px at 1080x1920,
+  expressed as frame fractions), plus a final overflow guard. Added `VIDEO_PROFILE=draft` to `config.py`
+  (270x480 @ 10 fps, ultrafast).
+- Added `tests/test_video_assembler.py` (render marker): draft renders for English/Tamil/long titles verified
+  via ffprobe (H.264, dimensions, duration), title side margins stay background on extracted frames,
+  FFmpeg failure raises.
+- Updated `Dockerfile`: installs `libraqm0`, `libharfbuzz0b`, `libfribidi0`, `fonts-noto-core` for Pillow
+  Tamil shaping in Docker/Render/CI.
+- Generated after-images to `docs/images/title_*_after.png` via `scripts/render_title_preview.py --after`.
+- Updated `docs/DECISIONS.md` with the confirmed root cause, fix, safe-area constants, and verification.
+- Verified: `python -m pytest -m 'not network'` -> 25 passed. `ruff check` on touched files -> clean.
+  App boot + `/health` still OK. Pre-existing ruff errors in `place_parser.py`, `script_generator.py`,
+  `colab/head_worker.py` (Phase 3+ files, untouched) left as-is.
+- Committed and pushed Phase 2 work to `origin/main`.

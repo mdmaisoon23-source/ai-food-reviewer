@@ -194,3 +194,50 @@ observed causes of the baseline title defect and will be addressed in Phase 2.
   `PROGRESS.md` is left in place for history.
 - Phase 0 changes only documentation and the baseline image. No source, config, migration, contract,
   or runtime behavior changes were made.
+
+## Phase 2: Title bug fix (MASTER_PROMPT 5.1)
+
+### Confirmed root cause of the clipped title
+The intro title was drawn in `video_assembler.py.FrameRenderer.render` with:
+- `wrap_text(title, S(44), W - S(100))[:2]` — whitespace-only wrapping, silently truncated to 2 lines,
+  and a single long token was never broken (drawn past both side edges).
+- Fixed font `S(44)` not scaled to title length or frame size.
+- Horizontal centering via per-run `getlength` (no bounding box, no stroke, no vertical center by bbox).
+- No safe-area box, no fit-to-box, and no final guard.
+Tamil text compounded this: the fontconfig path could resolve a Tamil font locally but no shaping/raqm
+check existed, and bundled fonts were absent, so Docker/Render could not guarantee Tamil glyph coverage.
+
+### Fix
+- New `backend/services/text_layout.py`: `measure_text` (true bbox incl. stroke via `textbbox`,
+  shaping-aware with raqm), `wrap_text` (greedy + grapheme-cluster breaking so Tamil conjuncts are never
+  split mid-cluster), `fit_text_to_box` (binary-searches largest size; run-aware measurement consistent
+  with drawing; ellipsis truncation on a grapheme boundary as last resort; **guaranteed to never overflow**),
+  and `render_fit` (clip-free per-run drawing centered by measured bbox).
+- `backend/services/fonts.py`: bundled OFL fonts as primary source, `TITLE_FONT_PATH`/`TAMIL_FONT_PATH`/`FONT_LATIN`/`FONT_TAMIL` overrides, Tamil detection `[\u0B80-\u0BFF]`, per-run fallback, raqm detection logged at startup via `font_info()` / `LAYOUT_ENGINE`.
+- Bundled fonts committed under `backend/assets/fonts/` (~1.8 MB): `NotoSans-Bold/Regular.ttf` (Latin), `NotoSansTamil-Bold/Regular.ttf` (Tamil), `DejaVuSans-Bold.ttf` (fallback), with `OFL.txt` and `LICENSE-dejavu.txt`.
+- `video_assembler.py`: title drawn exclusively via `fit_text_to_box` + `render_fit` inside a title safe box
+  (top inset >= 220px, side margin >= 64px, height ~360px at 1080x1920, expressed as frame fractions so
+  draft/full renders are geometrically consistent). A final guard logs a warning if the block ever leaves
+  the box. `VIDEO_PROFILE=draft` added to `config.py` (270x480 @ 10 fps, ultrafast).
+- `Dockerfile`: installs `libraqm0`, `libharfbuzz0b`, `libfribidi0`, `fonts-noto-core` so Pillow can shape
+  Tamil in Docker/Render/CI.
+- `scripts/render_title_preview.py`: renders before/after title frames for all sample titles.
+
+### Safe-area constants (frame fractions, scale with VIDEO_WIDTH/VIDEO_HEIGHT)
+- `TITLE_TOP_FRAC = 0.115` (>= 220/1920 top inset)
+- `TITLE_SIDE_FRAC = 0.06` (>= 64/1080 side margin)
+- `TITLE_HEIGHT_FRAC = 0.19` (~360/1920 title box height)
+
+### Verification
+- `tests/test_text_layout.py` (17 tests): every sample title's fit bbox inside the box, huge-token fits,
+  empty/whitespace safe, Tamil lines never start with a combining mark, shaping test (skips without raqm),
+  property loop over 60 random scripts/lengths asserting never overflows.
+- `tests/test_video_assembler.py` (render marker): draft renders for English/Tamil/long titles verified via
+  ffprobe (H.264, dimensions, duration), title side-margin pixels stay background on extracted frames,
+  FFmpeg failure raises.
+- Before/after PNGs saved to `docs/images/title_*_before.png` and `title_*_after.png`.
+
+### Backward compatibility
+Existing `fonts.py` API (`get_font`, `text_width`, `draw_text`, `wrap_text`) preserved. Existing routes,
+env vars, and DB schema unchanged. No new required env vars.
+
