@@ -21,3 +21,4 @@ Append-only log. Newest entries at the end.
 - Captured the pre-fix title defect in `docs/images/title_bug_before.png` (long single-token title
   rendered beyond the frame edges by the current renderer).
 - No source, config, API, database, or runtime behavior changed in Phase 0.
+- Pushed Phase 0 recon and baseline image to `origin/main` in commits `8e7fb91` and `c2842a7`.
