@@ -32,3 +32,10 @@ Append-only log. Newest entries at the end.
 - Added `tests/test_scaffold.py`: trivial pass, `/health` returns 200, isolated DB create/get/404.
 - Verified: `python -m pytest` -> 3 passed. `ruff check` on new files -> clean.
 - Commit `62284ab test: add pytest scaffolding` pushed to `origin/main`.
+
+## 2026-12-08 — Phase 1: CI workflow
+
+- Added `.github/workflows/ci.yml`: backend job (apt ffmpeg/espeak-ng/libraqm0/libharfbuzz0b/libfribidi0, Python 3.11 pip cache, ruff lint on core app + tests, `pytest -m 'not network' --cov=backend`) and frontend job (Node LTS, `npm ci`, `npm run build`).
+- Least-privilege `contents: read`, concurrency groups with cancel-in-progress, per-job `timeout-minutes`.
+- Validated `ci.yml` parses as valid YAML. The backend run could not be observed live (no Actions credentials), per MASTER_PROMPT section 10 Phase 1 step 3.
+- Commit `8e1c76f ci: add CI workflow` pushed to `origin/main`.
