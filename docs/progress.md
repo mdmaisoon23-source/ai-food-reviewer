@@ -72,3 +72,13 @@ Append-only log. Newest entries at the end.
   App boot + `/health` still OK. Pre-existing ruff errors in `place_parser.py`, `script_generator.py`,
   `colab/head_worker.py` (Phase 3+ files, untouched) left as-is.
 - Committed and pushed Phase 2 work to `origin/main`.
+
+## 2026-12-08 — Phase 4: Pipeline robustness, progress, cleanup
+
+- Added `backend/services/progress.py`: pipeline stage model (`QUEUED`, `PLACE`, `SCRIPT`, `VOICE`, `FRAMES`, `ENCODE`, `FINALIZE`, `DONE`, `FAILED`), cumulative weighted start/end percentages ensuring monotonic progress advancement, error hierarchy (`PipelineError`, `PlaceLookupError`, `ScriptError`, `TTSError`, `VideoAssemblyError`, `RemoteRenderError`), and throttled `ProgressTracker`.
+- Added `backend/services/cleanup.py`: purges output/work files for completed jobs older than `JOB_RETENTION_HOURS` (never purging active/queued jobs), and enforces soft size cap on `OUTPUT_DIR` (`OUTPUT_MAX_MB`) by deleting oldest finished jobs first.
+- Hardened `backend/pipeline.py`: stages report monotonically via `ProgressTracker`, transient service failures retry with backoff (`STEP_MAX_RETRIES`), degradation is favored over failure (place lookup fallback to user text, Groq failure to template script, TTS fallback to gTTS/espeak/silent with recorded warnings), and process-wide `MAX_CONCURRENT_RENDERS` semaphore caps local rendering.
+- Enhanced API endpoints in `backend/main.py`: `/api/status/{rid}` now exposes rich progress details (`stage`, `progress`, `message`, `warnings`, `error_code`, `error_message`, `started_at`, `finished_at`), and `/health` reports `active_renders` count and triggers background cleanup.
+- Updated Frontend `frontend/src/App.jsx` to render the live progress stepper, stage messages, degradation warnings, and error banners.
+- Verified: `python3 -m pytest` -> all 90 tests passed successfully. Frontend successfully rebuilt with Vite.
+- Committed and pushed to `origin/main` (commit `f88f686`).
