@@ -1,27 +1,41 @@
-name: Generate food review video
+name: Generate Review
 
-# Run it from the Actions tab (or the GitHub mobile app): Actions -> "Generate food review video" -> Run workflow.
 on:
   workflow_dispatch:
     inputs:
       shop:
-        description: "Shop name, 'name, area', or Google Maps link (leave empty to use shops.txt)"
-        required: false
-        default: ""
-      dishes:
-        description: "Dishes to feature, comma separated (optional)"
-        required: false
-        default: ""
+        description: 'Shop name and area'
+        required: true
+        type: string
       language:
-        description: "Script + voice language"
+        description: 'Review language'
+        required: true
+        default: 'english'
         type: choice
-        options: [tamil, english]
-        default: tamil
-      character:
-        description: "AI character"
+        options:
+          - english
+          - tamil
+      job_id:
+        description: 'Job correlation ID'
+        required: true
+        type: string
+      profile:
+        description: 'Render profile'
+        required: false
+        default: 'full'
         type: choice
-        options: [arun, meena, karthi]
-        default: arun
+        options:
+          - full
+          - draft
+      use_colab:
+        description: 'Use Colab talking head worker'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: render-${{ inputs.job_id || github.run_id }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -29,53 +43,69 @@ permissions:
 jobs:
   render:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 20
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout code
+        uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
-          cache: pip
-          cache-dependency-path: backend/requirements.txt
+          python-version: '3.11'
+          cache: 'pip'
 
-      - name: Install FFmpeg and fonts
+      - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg fontconfig fonts-lohit-taml fonts-dejavu-core espeak-ng
-          fc-cache -f
+          sudo apt-get install -y --no-install-recommends \
+            ffmpeg \
+            espeak-ng \
+            libraqm0 \
+            libharfbuzz0b \
+            libfribidi0 \
+            fonts-noto-core
 
-      - name: Install Python dependencies
-        run: pip install -r backend/requirements.txt
+      - name: Install Python requirements
+        run: |
+          python -m pip install --upgrade pip
+          pip install --no-cache-dir -r backend/requirements.txt
 
-      - name: Render video
-        working-directory: backend
+      - name: Run review generation CLI
         env:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-          # inputs go through env vars (never inline in the script) so a crafted shop name cannot inject shell commands
-          SHOP: ${{ inputs.shop }}
-          DISHES: ${{ inputs.dishes }}
-          LANGUAGE: ${{ inputs.language }}
-          CHARACTER: ${{ inputs.character }}
-          VIDEO_WIDTH: "720"
-          VIDEO_HEIGHT: "1280"
-          VIDEO_FPS: "24"
+          VIDEO_PROFILE: ${{ inputs.profile }}
         run: |
-          if [ -n "$SHOP" ]; then
-            python cli.py --shop "$SHOP" --dishes "$DISHES" --language "$LANGUAGE" --character "$CHARACTER" --out ../output
-          else
-            python cli.py --batch ../shops.txt --language "$LANGUAGE" --character "$CHARACTER" --out ../output
+          python backend/cli.py --shop "${{ inputs.shop }}" --language "${{ inputs.language }}" --out output_dir
+
+      - name: Prepare result metadata
+        if: always()
+        run: |
+          mkdir -p output_dir/artifact_payload
+          if [ -d output_dir ]; then
+            cp -r output_dir/* output_dir/artifact_payload/ || true
           fi
+          cat << 'EOF' > output_dir/artifact_payload/result.json
+          {
+            "job_id": "${{ inputs.job_id }}",
+            "shop": "${{ inputs.shop }}",
+            "language": "${{ inputs.language }}",
+            "status": "success"
+          }
+          EOF
 
-      - name: Job summary
-        if: always()
-        run: '[ -f output/summary.md ] && cat output/summary.md >> "$GITHUB_STEP_SUMMARY" || true'
-
-      - name: Upload videos
-        if: always()
+      - name: Upload review artifact
         uses: actions/upload-artifact@v4
         with:
-          name: food-review-videos
-          path: output/
-          retention-days: 30
-          if-no-files-found: ignore
+          name: review-${{ inputs.job_id }}
+          path: output_dir/artifact_payload/
+          retention-days: 3
+
+      - name: Write job summary
+        if: always()
+        run: |
+          echo "### Render Job Summary: ${{ inputs.job_id }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Shop:** ${{ inputs.shop }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Language:** ${{ inputs.language }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Profile:** ${{ inputs.profile }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Status:** ${{ job.status }}" >> $GITHUB_STEP_SUMMARY

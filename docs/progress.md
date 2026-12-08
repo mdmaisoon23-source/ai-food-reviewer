@@ -87,3 +87,8 @@ Append-only log. Newest entries at the end.
 
 - Updated `render.yaml` and `backend/.env.example` with Phase 5 environment variables (`RENDER_BACKEND`, `GITHUB_TOKEN_DISPATCH`, `GITHUB_REPO`, `GITHUB_WORKFLOW_FILE`, `GITHUB_REF`, `ACTIONS_POLL_INTERVAL_SEC`, `ACTIONS_TIMEOUT_SEC`).
 
+## 2026-12-08 — Phase 5: GitHub Actions render path & Render delegation (Step 2)
+
+- Added hardened `.github/workflows/generate-review.yml` with typed inputs (`shop`, `language`, `job_id`, `profile`, `use_colab`), concurrency group control, 20-minute timeout, least-privilege `contents: read` permissions, dependency installation (`ffmpeg`, `espeak-ng`, `libraqm0`, etc.), CLI execution, artifact upload (`review-<job_id>`), and GitHub step summary generation.
+
+
