@@ -60,3 +60,13 @@ PORTRAIT_PATH = Path(os.getenv("PORTRAIT_PATH", ASSETS_DIR / "characters" / "por
 # ---- Misc ----
 HTTP_USER_AGENT = "AIFoodReviewerEngine/1.0"
 CORS_ORIGINS = [o.strip() for o in os.getenv("CORS_ORIGINS", "*").split(",") if o.strip()]
+
+# ---- Nominatim (OpenStreetMap) place lookup policy ----
+# Descriptive User-Agent required by Nominatim's usage policy.
+NOMINATIM_USER_AGENT = os.getenv("NOMINATIM_USER_AGENT", "AIFoodReviewerEngine/1.0")
+# Nominatim rate limit: max 1 request/second; we space calls by this (default 1.1s).
+NOMINATIM_MIN_INTERVAL_SEC = float(os.getenv("NOMINATIM_MIN_INTERVAL_SEC", "1.1"))
+
+# ---- Pipeline retry defaults ----
+# Default number of retries (not total attempts) per transient pipeline step.
+STEP_MAX_RETRIES = int(os.getenv("STEP_MAX_RETRIES", "2"))
