@@ -36,6 +36,16 @@ FFMPEG_PRESET = os.getenv("FFMPEG_PRESET", "veryfast")
 AI_WATERMARK = os.getenv("AI_WATERMARK", "true").lower() in ("1", "true", "yes")
 MAX_SCRIPT_SECONDS = int(os.getenv("MAX_SCRIPT_SECONDS", "75"))
 
+# Draft (tiny) profile used by tests and available via VIDEO_PROFILE=draft:
+# 270x480 at 10 fps with the ultrafast preset so a test render completes in
+# seconds on a CI runner. Env vars still override these per-profile defaults.
+VIDEO_PROFILE = os.getenv("VIDEO_PROFILE", "full").lower()
+if VIDEO_PROFILE == "draft":
+    VIDEO_WIDTH = int(os.getenv("VIDEO_WIDTH", "270"))
+    VIDEO_HEIGHT = int(os.getenv("VIDEO_HEIGHT", "480"))
+    VIDEO_FPS = int(os.getenv("VIDEO_FPS", "10"))
+    FFMPEG_PRESET = os.getenv("FFMPEG_PRESET", "ultrafast")
+
 # ---- Optional external talking-head engine (Wav2Lip / SadTalker / ComfyUI wrapper) ----
 # Command template run per scene. Placeholders: {image} {audio} {output}
 # Example: python /opt/Wav2Lip/inference.py --face {image} --audio {audio} --outfile {output}

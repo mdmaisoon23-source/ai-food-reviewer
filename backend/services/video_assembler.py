@@ -16,26 +16,47 @@ from __future__ import annotations
 
 import math
 import shlex
-import zlib
 import struct
 import subprocess
 import wave
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterator, Optional
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw
 
-from config import (AI_WATERMARK, BROLL_DIR, FFMPEG_PRESET, MUSIC_DIR, PORTRAIT_PATH, TALKING_HEAD_CMD, TALKING_HEAD_TIMEOUT,
-                    TALKING_HEAD_TOKEN, TALKING_HEAD_URL,
-                    VIDEO_FPS, VIDEO_HEIGHT, VIDEO_WIDTH)
+from config import (
+    AI_WATERMARK,
+    BROLL_DIR,
+    FFMPEG_PRESET,
+    MUSIC_DIR,
+    PORTRAIT_PATH,
+    TALKING_HEAD_CMD,
+    TALKING_HEAD_TIMEOUT,
+    TALKING_HEAD_TOKEN,
+    TALKING_HEAD_URL,
+    VIDEO_FPS,
+    VIDEO_HEIGHT,
+    VIDEO_WIDTH,
+)
 from services.characters import avatar_sprite, get_character, portrait
 from services.fonts import draw_text, text_width, wrap_text
+from services.text_layout import fit_text_to_box, render_fit, title_font_path
 from services.tts_service import SceneAudio, concat_audio
 
 ProgressCb = Callable[[int, str], None]
 BASE_W, BASE_H = 720, 1280
+
+# --------------------------------------------------------------------------- safe areas
+# Social-app safe areas (MASTER_PROMPT 5.1), expressed as fractions of the
+# frame so they scale with VIDEO_WIDTH/VIDEO_HEIGHT (draft vs full renders are
+# geometrically consistent). At 1080x1920 these equal: top safe inset >= 220 px,
+# side margin >= 64 px, title box height ~360 px.
+TITLE_TOP_FRAC = 0.115      # 220 / 1920
+TITLE_SIDE_FRAC = 0.06      # 64 / 1080
+TITLE_HEIGHT_FRAC = 0.19    # 360 / 1920
 
 SCENE_THEMES = {
     "intro":    {"sky": ((255, 154, 90), (120, 70, 150)), "label": "INTRO"},
@@ -139,7 +160,7 @@ def assemble_video(*, shop_name: str, shop_area: str, title: str, rating: float,
 # ============================================================================ captions / srt
 def _build_captions(scene_audio: list[SceneAudio], timeline: list[Timeline]) -> list[tuple[float, float, str]]:
     caps: list[tuple[float, float, str]] = []
-    for sa, tl in zip(scene_audio, timeline):
+    for sa, tl in zip(scene_audio, timeline, strict=False):
         for c in sa.captions:
             caps.append((tl.start + c.start, min(tl.end, tl.start + c.end), c.text.strip()))
     caps = [c for c in caps if c[2]]
@@ -263,7 +284,7 @@ def _run_talking_head(character_id: str, scene_audio: list[SceneAudio], work_dir
     else:
         portrait(character_id, 512).save(img)
     clips: list[Path] = []
-    for n, sa in enumerate(scene_audio):
+    for _, sa in enumerate(scene_audio):
         out = work_dir / f"head_{sa.scene_id}.mp4"
         try:
             if TALKING_HEAD_URL:
@@ -388,7 +409,8 @@ class FrameRenderer:
             # skyline + street
             x = -20
             while x < W:
-                w = int(rng.integers(70, 130)); h = int(rng.integers(220, 520))
+                w = int(rng.integers(70, 130))
+                h = int(rng.integers(220, 520))
                 col = (40 + int(rng.integers(0, 25)), 30, 60 + int(rng.integers(0, 30)), 255)
                 d.rectangle([x, 880 - h, x + w, 900], fill=col)
                 for wy in range(880 - h + 20, 880, 38):
@@ -430,7 +452,7 @@ class FrameRenderer:
             d.ellipse([-200, 700, W + 200, 1500], fill=(255, 255, 255, 40))
             d.ellipse([W // 2 - 360, 140, W // 2 + 360, 860], fill=(255, 255, 255, 30))
         elif scene_id == "outro":
-            for i in range(26):
+            for _ in range(26):
                 cx, cy, r = int(rng.integers(0, W)), int(rng.integers(0, H)), int(rng.integers(10, 60))
                 d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=(255, 255, 255, int(rng.integers(15, 45))))
             d.rounded_rectangle([110, 215, W - 110, 330], radius=60, fill=(255, 40, 60, 255))
@@ -539,13 +561,41 @@ class FrameRenderer:
         if tl.scene_id == "outro":
             tag = "Like · Share · Subscribe"
             draw_text(d, (self.W // 2, self.S(352)), tag, self.S(34), (255, 255, 255), stroke_width=2, anchor_center=True)
-        if tl.scene_id == "intro" and lt < 3.2:
-            ttl = wrap_text(self.title, self.S(44), self.W - self.S(100))[:2]
+        if tl.scene_id == "intro" and lt < 3.2 and self.title:
             a = int(255 * min(1, lt / 0.4) * min(1, (3.2 - lt) / 0.4))
-            yy = self.S(210)
-            for ln in ttl:
-                draw_text(d, (self.W // 2, yy), ln, self.S(44), (255, 255, 255, a), stroke_width=3, stroke_fill=(0, 0, 0, a), anchor_center=True)
-                yy += self.S(58)
+            title_side = max(1, self.S(int(self.W * TITLE_SIDE_FRAC)))
+            title_top = max(1, self.S(int(self.H * TITLE_TOP_FRAC)))
+            title_box_left = title_side
+            title_box_w = max(1, self.W - 2 * title_side)
+            title_box_top = title_top
+            title_box_h = max(1, self.S(int(self.H * TITLE_HEIGHT_FRAC)))
+            fit = fit_text_to_box(
+                self.title,
+                title_font_path(self.title),
+                title_box_w,
+                title_box_h,
+                max_size=max(16, self.S(64)),
+                min_size=max(10, self.S(20)),
+                max_lines=3,
+                stroke_width=max(1, self.S(3)),
+                line_spacing=1.25,
+            )
+            if fit.lines:
+                fill = (255, 255, 255, a)
+                stroke_fill = (0, 0, 0, a)
+                render_fit(d, title_box_left, title_box_top, fit, fill, stroke_fill)
+                # Guard: the fitted title block must never leave the title box.
+                # fit_text_to_box guarantees this; log a warning if violated.
+                if not (
+                    fit.left >= 0
+                    and fit.top >= 0
+                    and fit.left + fit.width <= title_box_w
+                    and fit.top + fit.height <= title_box_h
+                ):
+                    print(
+                        f"[title] GUARD overflow shop={self.shop_name!r} "
+                        f"title={self.title!r} size={fit.size}; box={title_box_w}x{title_box_h}"
+                    )
 
         frame.alpha_composite(layer)
         frame.alpha_composite(self._header, (0, 0))
