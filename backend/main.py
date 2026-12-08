@@ -19,8 +19,9 @@ from pydantic import BaseModel, Field
 
 import database as db
 from config import CORS_ORIGINS, FRONTEND_DIST, LLM_API_KEY, OUTPUT_DIR
-from pipeline import run_pipeline
-from services.characters import CHARACTERS, list_characters
+import json
+from pipeline import active_renders
+from services.cleanup import purge_old_jobs
 
 app = FastAPI(title="AI Food Reviewer Engine", version="1.0.0")
 app.add_middleware(CORSMiddleware, allow_origins=CORS_ORIGINS, allow_methods=["*"], allow_headers=["*"])
@@ -54,9 +55,33 @@ def status(rid: str):
     if not r:
         raise HTTPException(404, "Review not found")
     base = f"/media/{rid}"
+    
+    warnings = []
+    if r.get("script"):
+        try:
+            parsed_script = json.loads(r["script"]) if isinstance(r["script"], str) else r["script"]
+            warnings = parsed_script.get("warnings", [])
+        except Exception:
+            pass
+
     return {
-        "id": r["id"], "status": r["status"], "stage": r["stage"], "progress": r["progress"], "error": r["error"],
-        "shop_name": r["shop_name"], "shop_area": r["shop_area"], "language": r["language"], "character": r["character"],
+        "id": r["id"],
+        "status": r["status"],
+        "stage": r.get("stage", r["status"]),
+        "progress": r["progress_pct"] if r.get("progress_pct") is not None else r.get("progress", 0),
+        "message": r.get("message", ""),
+        "warnings": warnings,
+        "error_code": r.get("error_code"),
+        "error_message": r.get("error_message"),
+        "render_backend": r.get("render_backend"),
+        "remote_run_id": r.get("remote_run_id"),
+        "started_at": r.get("started_at"),
+        "finished_at": r.get("finished_at"),
+        "error": r["error"],
+        "shop_name": r["shop_name"],
+        "shop_area": r["shop_area"],
+        "language": r["language"],
+        "character": r["character"],
         "script": r["script"],
         "video_url": f"{base}/review.mp4" if r["status"] == "done" else None,
         "audio_url": f"{base}/review.mp3" if r["status"] == "done" else None,
@@ -82,7 +107,15 @@ def characters():
 
 @router.get("/health")
 def health():
-    return {"ok": True, "llm_configured": bool(LLM_API_KEY)}
+    try:
+        purge_old_jobs()
+    except Exception:
+        pass
+    return {
+        "ok": True,
+        "llm_configured": bool(LLM_API_KEY),
+        "active_renders": active_renders(),
+    }
 
 
 app.include_router(router, prefix="/api")
