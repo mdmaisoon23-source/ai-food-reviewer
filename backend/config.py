@@ -94,6 +94,7 @@ GITHUB_WORKFLOW_FILE = os.getenv("GITHUB_WORKFLOW_FILE", "generate-review.yml")
 GITHUB_REF = os.getenv("GITHUB_REF", "main")
 ACTIONS_POLL_INTERVAL_SEC = int(os.getenv("ACTIONS_POLL_INTERVAL_SEC", "10"))
 ACTIONS_TIMEOUT_SEC = int(os.getenv("ACTIONS_TIMEOUT_SEC", "900"))
+ACTIONS_FALLBACK_LOCAL = os.getenv("ACTIONS_FALLBACK_LOCAL", "1") == "1"
 
 # ---- Testing ----
 TEST_LIVE_NETWORK = os.getenv("TEST_LIVE_NETWORK", "0") == "1"

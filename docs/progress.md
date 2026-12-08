@@ -91,4 +91,13 @@ Append-only log. Newest entries at the end.
 
 - Added hardened `.github/workflows/generate-review.yml` with typed inputs (`shop`, `language`, `job_id`, `profile`, `use_colab`), concurrency group control, 20-minute timeout, least-privilege `contents: read` permissions, dependency installation (`ffmpeg`, `espeak-ng`, `libraqm0`, etc.), CLI execution, artifact upload (`review-<job_id>`), and GitHub step summary generation.
 
+## 2026-12-08 — Phase 5: GitHub Actions render path & Render delegation (Step 3 & 4)
+
+- Finished `backend/services/github_dispatch.py` supporting workflow dispatch, run locator, polling status, artifact extraction with zip-slip validation, and token redaction.
+- Integrated remote render delegation in `backend/pipeline.py`: when `RENDER_BACKEND=github_actions` and GitHub secrets are configured, heavy rendering is dispatched to GitHub Actions, tracked with remote progress, downloaded, and integrated seamlessly.
+- Added `tests/test_github_dispatch.py` covering dispatch, polling, artifacts, zip-slip rejection, token redaction, and fallback.
+- Added `docs/ACTIONS_RENDER.md` documenting architecture, fine-grained PAT setup, Render environment variables, repo secret, troubleshooting, and curl testing.
+- Verified: `python3 -m pytest -m "not network"` -> 98 passed successfully.
+- Committed and pushed Phase 5 changes to `origin/main`.
+
 

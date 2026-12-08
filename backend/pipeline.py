@@ -24,8 +24,9 @@ from pathlib import Path
 from typing import Callable, Optional
 
 import database as db
-from config import MAX_CONCURRENT_RENDERS, OUTPUT_DIR, STEP_MAX_RETRIES, WORK_DIR
+from config import ACTIONS_FALLBACK_LOCAL, MAX_CONCURRENT_RENDERS, OUTPUT_DIR, RENDER_BACKEND, STEP_MAX_RETRIES, WORK_DIR
 from services.characters import get_character
+from services.github_dispatch import is_github_actions_configured, run_remote_render_pipeline
 from services.place_parser import ShopInfo, parse_shop_input
 from services.progress import (
     PipelineError,
@@ -234,8 +235,62 @@ def run_pipeline(rid: str) -> None:
     global _ACTIVE_RENDERS
 
     try:
+        db.update_review(rid, render_backend=RENDER_BACKEND)
         tracker.update(stage=Stage.QUEUED, message="Queued", started=True)
         _persist(tracker, rid, force=True)
+
+        if RENDER_BACKEND == "github_actions":
+            if not is_github_actions_configured():
+                warning_msg = "GitHub Actions backend requested but misconfigured (missing GITHUB_TOKEN_DISPATCH or GITHUB_REPO); falling back to local render."
+                tracker.update(warning=warning_msg)
+                _persist(tracker, rid, force=True)
+            else:
+                try:
+                    tracker.update(stage=Stage.QUEUED, message="Dispatched to GitHub Actions", started=True)
+                    _persist(tracker, rid, force=True)
+
+                    def remote_progress(status, conclusion, html_url):
+                        msg = f"GitHub Actions run {status}"
+                        if conclusion:
+                            msg += f" ({conclusion})"
+                        tracker.update(stage=Stage.ENCODE, message=msg, sub_pct=50)
+                        if html_url:
+                            db.update_review(rid, remote_run_url=html_url)
+                        _persist(tracker, rid)
+
+                    out_dir.mkdir(parents=True, exist_ok=True)
+                    success = run_remote_render_pipeline(rid, review, out_dir, progress_cb=remote_progress)
+                    if success:
+                        video_path = str(out_dir / "review.mp4")
+                        audio_path = str(out_dir / "review.mp3") if (out_dir / "review.mp3").exists() else None
+                        script_json_path = out_dir / "script.json"
+                        script_data = {}
+                        if script_json_path.exists():
+                            try:
+                                script_data = json.loads(script_json_path.read_text(encoding="utf-8"))
+                            except Exception:
+                                pass
+
+                        db.update_review(
+                            rid,
+                            status="done",
+                            progress=100,
+                            stage=Stage.DONE.value,
+                            video_path=video_path,
+                            audio_path=audio_path,
+                            script_json=json.dumps(script_data, ensure_ascii=False),
+                            finished_at=time.time(),
+                        )
+                        tracker.update(stage=Stage.DONE, message="Done (GitHub Actions)", sub_pct=100, finished=True, force=True)
+                        _persist(tracker, rid, force=True)
+                        return
+                except Exception as remote_exc:
+                    if ACTIONS_FALLBACK_LOCAL:
+                        fallback_msg = f"Remote render failed: {remote_exc}. Falling back to local render."
+                        tracker.update(warning=fallback_msg)
+                        _persist(tracker, rid, force=True)
+                    else:
+                        raise
 
         # --- concurrency slot -------------------------------------------------
         acquired = _RENDER_SEMAPHORE.acquire(blocking=False)
