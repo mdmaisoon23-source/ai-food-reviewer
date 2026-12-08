@@ -41,7 +41,7 @@ def purge_old_jobs(retention_hours: Optional[int] = None) -> int:
                 if job_work.exists() and job_work.is_dir():
                     shutil.rmtree(job_work, ignore_errors=True)
 
-            c.execute("UPDATE reviews SET files_purged=1 WHERE id=?", (rid,))
+            c.execute("UPDATE reviews SET files_purged=1, expired=1 WHERE id=?", (rid,))
             purged_count += 1
 
     enforce_size_cap()
@@ -89,6 +89,6 @@ def enforce_size_cap(max_mb: Optional[int] = None) -> int:
                 current_size -= size
                 deleted += 1
         with db._conn() as c:
-            c.execute("UPDATE reviews SET files_purged=1 WHERE id=?", (rid,))
+            c.execute("UPDATE reviews SET files_purged=1, expired=1 WHERE id=?", (rid,))
 
     return deleted

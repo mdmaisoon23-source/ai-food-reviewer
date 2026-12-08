@@ -55,6 +55,8 @@ def status(rid: str):
     r = db.get_review(rid)
     if not r:
         raise HTTPException(404, "Review not found")
+    if r.get("expired") == 1:
+        raise HTTPException(410, "Review expired and files purged")
     base = f"/media/{rid}"
     
     warnings = []

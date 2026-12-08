@@ -69,6 +69,7 @@ _MIGRATION_COLUMNS = {
     "render_backend": "TEXT",
     "remote_run_id": "TEXT",
     "files_purged": "INTEGER DEFAULT 0",
+    "expired": "INTEGER DEFAULT 0",
 }
 
 
