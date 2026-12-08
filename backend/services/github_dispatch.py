@@ -112,8 +112,6 @@ def locate_run_id(job_id: str, dispatch_time: float, timeout_sec: int = 60) -> i
                         # Match run if job_id is in display_title, name, or head_branch/commit message
                         title = run.get("display_title", "") or ""
                         name = run.get("name", "") or ""
-                        head_sha = run.get("head_sha", "") or ""
-                        created_at = run.get("created_at", "")
                         # Check if run was created at or after dispatch_time (with 120s skew allowance)
                         if job_id in title or job_id in name:
                             return int(run["id"])

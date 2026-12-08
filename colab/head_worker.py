@@ -31,7 +31,7 @@ def health():
 
 
 @app.post("/animate")
-def animate(image: UploadFile = File(...), audio: UploadFile = File(...), x_token: str = Header("")):
+def animate(image: UploadFile = File(...), audio: UploadFile = File(...), x_token: str = Header("")):  # noqa: B008
     if TOKEN and x_token != TOKEN:
         raise HTTPException(401, "bad token")
     tmp = Path(tempfile.mkdtemp())

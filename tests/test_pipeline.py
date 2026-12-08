@@ -41,7 +41,7 @@ def test_pipeline_happy_path(temp_data_dir, stub_tts, monkeypatch):
         return {"video": str(out_path), "audio": str(audio_path), "duration": 3.0, "talking_head": False}
 
     monkeypatch.setattr("pipeline.parse_shop_input", lambda inp: mock_shop)
-    monkeypatch.setattr("pipeline.generate_script", lambda s, l, d: mock_script)
+    monkeypatch.setattr("pipeline.generate_script", lambda s, lang, d: mock_script)
     monkeypatch.setattr("pipeline.synthesize_voiceover", stub_tts)
     monkeypatch.setattr("pipeline.assemble_video", mock_assemble)
 
@@ -89,7 +89,7 @@ def test_pipeline_degradation_warnings(temp_data_dir, stub_tts, monkeypatch):
         return {"video": str(out_path), "audio": str(out_path.parent / "review.mp3"), "duration": 2.0, "talking_head": False}
 
     monkeypatch.setattr("pipeline.parse_shop_input", lambda inp: mock_shop)
-    monkeypatch.setattr("pipeline.generate_script", lambda s, l, d: mock_script)
+    monkeypatch.setattr("pipeline.generate_script", lambda s, lang, d: mock_script)
     monkeypatch.setattr("pipeline.synthesize_voiceover", mock_tts)
     monkeypatch.setattr("pipeline.assemble_video", mock_assemble)
 
