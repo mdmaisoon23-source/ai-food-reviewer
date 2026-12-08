@@ -10,9 +10,11 @@ RUN npm run build
 FROM python:3.11-slim
 ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 DATA_DIR=/data
 
-# ffmpeg for video, fontconfig + Tamil/Latin fonts for captions
+# ffmpeg for video, fontconfig + Tamil/Latin fonts for captions, and
+# libraqm/libharfbuzz/libfribidi so Pillow can shape complex scripts (Tamil).
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        ffmpeg fontconfig fonts-lohit-taml fonts-dejavu-core espeak-ng \
+        ffmpeg fontconfig fonts-lohit-taml fonts-dejavu-core fonts-noto-core espeak-ng \
+        libraqm0 libharfbuzz0b libfribidi0 \
     && rm -rf /var/lib/apt/lists/* && fc-cache -f
 
 WORKDIR /app
