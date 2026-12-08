@@ -1,0 +1,6 @@
+[lint]
+select = ["E", "F", "B", "I"]
+ignore = ["E501"]
+
+[lint.isort]
+known-first-party = ["config", "database", "pipeline", "services", "cli"]

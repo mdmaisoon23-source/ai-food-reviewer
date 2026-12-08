@@ -1,0 +1,6 @@
+pytest>=8
+pytest-timeout>=2
+pytest-cov>=7
+respx>=0.23
+ruff>=0.17
+fonttools>=4
