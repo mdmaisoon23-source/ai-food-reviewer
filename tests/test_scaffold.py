@@ -1,6 +1,6 @@
 """Scaffold tests: prove pytest, the fixtures, and the TestClient work from a fresh checkout."""
-from database import create_review, get_review
 import database as db_mod
+from database import create_review, get_review
 from services.cleanup import purge_old_jobs
 
 
@@ -40,3 +40,10 @@ def test_status_410_and_404(client):
 
     res_expired = client.get(f"/api/status/{rid}")
     assert res_expired.status_code == 410
+
+    # Test root status path /status/{rid} as well
+    res_root = client.get(f"/status/{rid}")
+    assert res_root.status_code == 410
+
+    res_root_unknown = client.get("/status/nonexistent123")
+    assert res_root_unknown.status_code == 404
