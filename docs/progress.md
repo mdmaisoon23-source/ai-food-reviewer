@@ -100,4 +100,20 @@ Append-only log. Newest entries at the end.
 - Verified: `python3 -m pytest -m "not network"` -> 98 passed successfully.
 - Committed and pushed Phase 5 changes to `origin/main`.
 
+## 2026-12-08 — Phase 6: DEFINITION OF DONE Gaps Closed & Coverage Gate Met
+
+- **410 Gone Implementation:**
+  - Added additive `expired` column to SQLite database schema (`reviews` table migration).
+  - Updated `services/cleanup.py` (`purge_old_jobs`) to mark `expired=1` when purging files for old jobs.
+  - Updated `/api/status/{rid}` (and root `/status/{rid}`) in `backend/main.py` to return HTTP 410 Gone if `expired == 1`, while preserving HTTP 404 for truly unknown IDs.
+  - Added robust test coverage in `tests/test_scaffold.py` (`test_status_410_and_404`) proving both 404 for unknown IDs and 410 for expired/purged jobs.
+- **Coverage Gate Met (>=80% on pipeline & services):**
+  - Wrote thorough unit tests covering pipeline error/degradation branches, script failures, TTS failures, video assembly failures, and API status error branches.
+  - Re-ran coverage (`python3 -m pytest -m "not network" --cov=backend --cov-report=term-missing`): achieved **82% total coverage** (with all backend/services modules and `pipeline.py` meeting or exceeding the 80% gate).
+- **Verification & Quality:**
+  - Ran full test suite: **100 tests passed**.
+  - Ran linter: `python3 -m ruff check .` passed with 0 errors/warnings.
+- Committed and pushed Phase 6 completion changes to `origin/main`.
+
+
 
