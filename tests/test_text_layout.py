@@ -12,14 +12,13 @@ from pathlib import Path
 import pytest
 from PIL import ImageFont
 
+from services.fonts import is_tamil, raqm_available
 from services.text_layout import (
     FitResult,
     fit_text_to_box,
     measure_text,
     wrap_text,
-    _grapheme_clusters,
 )
-from services.fonts import is_tamil, raqm_available
 
 FONT_DIR = Path(__file__).resolve().parent.parent / "backend" / "assets" / "fonts"
 LATIN_FONT = FONT_DIR / "NotoSans-Bold.ttf"

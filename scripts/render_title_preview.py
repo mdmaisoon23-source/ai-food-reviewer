@@ -73,34 +73,22 @@ def render_before(title: str, out: Path) -> None:
 
 
 def render_after(title: str, out: Path) -> None:
-    """Fixed path: fit_text_to_box inside the title safe box, vertical+horizontal center."""
-    from services.text_layout import fit_text_to_box  # noqa: F811
-    from services.fonts import get_font
+    """Fixed path: fit_text_to_box inside the title safe box, drawn per-run
+    via render_fit so glyphs/ascenders/stroke never clip."""
+    from services.text_layout import fit_text_to_box, render_fit, title_font_path
 
     img = Image.new("RGB", (W, H), BG)
     d = ImageDraw.Draw(img)
-    box = (TITLE_BOX_LEFT, TITLE_BOX_TOP, TITLE_BOX_RIGHT - TITLE_BOX_LEFT, TITLE_BOX_BOTTOM - TITLE_BOX_TOP)
+    box_w = TITLE_BOX_RIGHT - TITLE_BOX_LEFT
+    box_h = TITLE_BOX_BOTTOM - TITLE_BOX_TOP
     fit = fit_text_to_box(
         title,
-        "backend/assets/fonts/NotoSans-Bold.ttf",
-        box_w=box[2], box_h=box[3],
+        title_font_path(title),
+        box_w=box_w, box_h=box_h,
         max_size=72, min_size=20, max_lines=3, stroke_width=4, line_spacing=1.25,
     )
-    f = get_font("latin", fit.size)
-    # naive per-script font pick: use tamil font if any tamil char else latin
-    import re
-    _TAMIL = re.compile(r"[\u0B80-\u0BFF]")
-    kind = "tamil" if _TAMIL.search(title) else "latin"
-    f = get_font(kind, fit.size)
-    y = fit.top
-    for ln in fit.lines:
-        bbox = d.textbbox((0, 0), ln, font=f, stroke_width=fit.stroke_width, stroke_fill=(0, 0, 0))
-        tw = bbox[2] - bbox[0]
-        th = bbox[3] - bbox[1]
-        x = fit.left + (fit.width - tw) // 2 - bbox[0]
-        draw_text(d, (x, y - bbox[1]), ln, fit.size, (255, 255, 255),
-                  stroke_width=fit.stroke_width, stroke_fill=(0, 0, 0))
-        y += int(fit.size * fit.line_spacing)
+    if fit.lines:
+        render_fit(d, TITLE_BOX_LEFT, TITLE_BOX_TOP, fit, (255, 255, 255), (0, 0, 0))
     _draw_safe_area(d)
     img.save(out)
 

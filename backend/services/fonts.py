@@ -154,7 +154,7 @@ def get_font(kind: str, size: int) -> ImageFont.FreeTypeFont:
 def _runs(text: str) -> list[tuple[str, str]]:
     runs: list[tuple[str, str]] = []
     for ch in text:
-        kind = "tamil" if _TAMIL.match(ch) else "latin"
+        kind = "tamil" if _TAMIL_RE.match(ch) else "latin"
         if ch.isspace() and runs:
             kind = runs[-1][0]
         if runs and runs[-1][0] == kind:
