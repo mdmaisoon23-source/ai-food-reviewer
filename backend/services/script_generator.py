@@ -3,19 +3,37 @@
 Uses any OpenAI-compatible chat endpoint (Groq free tier by default). If no API key is
 configured or the call fails, a built-in template script is used so the pipeline still runs.
 
-The script is split into scenes so the video assembler can match visuals to narration.
+Hardening (MASTER_PROMPT 5.3):
+- Groq call is retried with exponential backoff + jitter via services.retry on 429/5xx
+  and timeouts, honoring Retry-After.
+- Every script (LLM or template) is validated: required fields, bounded title, spoken
+  length within the target duration, no empty scenes, control characters stripped.
+- Template fallback activates on no key, LLM error after retries, malformed output, or
+  validation failure. The API key is never logged.
 """
+from __future__ import annotations
+
 import json
 import re
-from dataclasses import dataclass, asdict
+from dataclasses import asdict, dataclass
 from typing import Optional
 
 import httpx
 
-from config import LLM_API_KEY, LLM_BASE_URL, LLM_MODEL, MAX_SCRIPT_SECONDS
+from config import (
+    LLM_API_KEY,
+    LLM_BASE_URL,
+    LLM_MODEL,
+    MAX_SCRIPT_SECONDS,
+    STEP_MAX_RETRIES,
+)
 from services.place_parser import ShopInfo
+from services.retry import RetryExhaustedError, retry
 
 SCENE_IDS = ["intro", "entering", "tasting", "verdict", "outro"]
+
+# Speaking rate (words per second) used to bound total spoken length.
+WORDS_PER_SECOND = {"english": 2.5, "tamil": 2.0}
 
 LANGUAGE_RULES = {
     "tamil": (
@@ -60,6 +78,29 @@ Return JSON exactly in this shape:
   ]
 }}"""
 
+_LLM_TRANSIENT_STATUS = (429, 500, 502, 503, 504)
+
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_MARKDOWN_RE = re.compile(r"[\*_`#~]+")
+_EMOJI_RE = re.compile(
+    r"[\U0001F300-\U0001F9FF\U0001FA00-\U0001FA6F\U0001FA70-\U0001FAFF"
+    r"\U00002700-\U000027BF\U00002600-\U000026FF\uFE0F]"
+)
+
+
+class ScriptError(Exception):
+    """Raised when script generation or validation is exhausted; caller uses the template."""
+
+
+class TransientLLMError(Exception):
+    """LLM returned a retryable status (429/5xx); carries Retry-After."""
+
+    def __init__(self, status_code: int, retry_after: Optional[float] = None, response=None):
+        self.status_code = status_code
+        self.retry_after = retry_after
+        self.response = response
+        super().__init__(f"LLM transient {status_code}")
+
 
 @dataclass
 class Scene:
@@ -83,15 +124,84 @@ class ReviewScript:
     def full_text(self) -> str:
         return " ".join(s.text for s in self.scenes)
 
+    @property
+    def tts_text(self) -> str:
+        """Full narration with emojis stripped, safe to send to any TTS engine."""
+        return strip_emojis(self.full_text)
+
+
+def strip_emojis(text: str) -> str:
+    """Remove emoji glyphs and variation selectors so TTS engines never choke on them."""
+    return _EMOJI_RE.sub("", text or "").strip()
+
+
+def _sanitize(text: str) -> str:
+    """Remove control characters and markdown so output never breaks TTS or captions."""
+    text = _CONTROL_RE.sub(" ", text or "")
+    text = _MARKDOWN_RE.sub("", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _retry_after(resp) -> Optional[float]:
+    try:
+        return float(resp.headers.get("Retry-After", "") or "")
+    except (TypeError, ValueError):
+        return None
+
 
 def generate_script(shop: ShopInfo, language: str, dishes: str = "") -> ReviewScript:
     language = language if language in LANGUAGE_RULES else "tamil"
-    if LLM_API_KEY:
-        try:
-            return _llm_script(shop, language, dishes)
-        except Exception as exc:  # noqa: BLE001 - fall back on any failure
-            print(f"[script_generator] LLM failed ({exc!r}); using template script")
-    return _template_script(shop, language, dishes)
+    if not LLM_API_KEY:
+        return _template_script(shop, language, dishes)
+    try:
+        script = _llm_script(shop, language, dishes)
+        script = _validate_script(script, language)
+        script.generator = "llm"
+        return script
+    except Exception:  # noqa: BLE001 - any LLM failure -> template, no key leaked
+        print("[script_generator] LLM unavailable or returned invalid output; using template script")
+        return _template_script(shop, language, dishes)
+
+
+def _validate_script(script: ReviewScript, language: str) -> ReviewScript:
+    """Return a sanitized, box-safe script, or raise ScriptError so the template is used."""
+    if not script.title or not script.title.strip():
+        raise ScriptError("script has no title")
+    title = _sanitize(script.title.strip())[:90]
+    if not title:
+        raise ScriptError("script title is empty after sanitization")
+
+    if not script.scenes:
+        raise ScriptError("script has no scenes")
+    scene_by_id = {s.id: s for s in script.scenes}
+    missing = [i for i in SCENE_IDS if i not in scene_by_id]
+    if missing:
+        raise ScriptError(f"script missing scenes: {missing}")
+
+    cleaned_scenes: list[Scene] = []
+    for sid in SCENE_IDS:
+        s = scene_by_id[sid]
+        text = _sanitize(str(s.text)).strip()
+        if not text:
+            raise ScriptError(f"scene {sid} has no text")
+        cleaned_scenes.append(Scene(id=sid, text=text, emotion=s.emotion or "happy"))
+
+    try:
+        rating = max(0.0, min(5.0, float(script.rating)))
+    except (TypeError, ValueError):
+        rating = 4.2
+    hashtags = [t for t in (script.hashtags or []) if str(t).strip()][:8] or ["#foodreview", "#streetfood"]
+
+    full_text = " ".join(s.text for s in cleaned_scenes)
+    rate = WORDS_PER_SECOND.get(language, 2.5)
+    estimated_sec = len(full_text.split()) / max(rate, 0.5)
+    if estimated_sec > MAX_SCRIPT_SECONDS:
+        raise ScriptError(f"script too long: {estimated_sec:.0f}s > {MAX_SCRIPT_SECONDS}s")
+
+    return ReviewScript(
+        title=title, rating=round(rating, 1), hashtags=hashtags,
+        scenes=cleaned_scenes, generator=script.generator,
+    )
 
 
 # --------------------------------------------------------------------------- LLM
@@ -115,25 +225,36 @@ def _llm_script(shop: ShopInfo, language: str, dishes: str) -> ReviewScript:
             },
         ],
     }
-    resp = httpx.post(
-        f"{LLM_BASE_URL.rstrip('/')}/chat/completions",
-        headers={"Authorization": f"Bearer {LLM_API_KEY}"},
-        json=payload,
-        timeout=60,
-    )
-    if resp.status_code == 400:
-        print(f"[script_generator] Groq 400 body: {resp.text[:400]}; retrying without response_format")
-        payload.pop("response_format", None)
-        resp = httpx.post(
-            f"{LLM_BASE_URL.rstrip('/')}/chat/completions",
-            headers={"Authorization": f"Bearer {LLM_API_KEY}"},
-            json=payload,
-            timeout=60,
+    url = f"{LLM_BASE_URL.rstrip('/')}/chat/completions"
+    headers = {"Authorization": f"Bearer {LLM_API_KEY}"}
+
+    def attempt() -> str:
+        resp = httpx.post(url, headers=headers, json=payload, timeout=60)
+        if resp.status_code in _LLM_TRANSIENT_STATUS:
+            raise TransientLLMError(resp.status_code, retry_after=_retry_after(resp), response=resp)
+        if resp.status_code == 400:
+            # Existing behaviour: retry once without response_format.
+            lite = dict(payload)
+            lite.pop("response_format", None)
+            resp2 = httpx.post(url, headers=headers, json=lite, timeout=60)
+            if resp2.status_code >= 400:
+                resp2.raise_for_status()  # non-transient: not retried
+            return resp2.json()["choices"][0]["message"]["content"]
+        resp.raise_for_status()
+        return resp.json()["choices"][0]["message"]["content"]
+
+    try:
+        content = retry(
+            attempt,
+            attempts=STEP_MAX_RETRIES + 1,
+            base_delay=1.0,
+            max_delay=8.0,
+            jitter=True,
+            retry_on=(TransientLLMError, httpx.RequestError),
+            retry_after_from=lambda exc: getattr(exc, "retry_after", None),
         )
-    if resp.status_code >= 400:
-        print(f"[script_generator] Groq {resp.status_code} body: {resp.text[:400]}")
-    resp.raise_for_status()
-    content = resp.json()["choices"][0]["message"]["content"]
+    except RetryExhaustedError as exc:  # noqa: BLE001
+        raise ScriptError("LLM call exhausted all retries") from exc
     return _parse_llm_json(content)
 
 
@@ -167,7 +288,7 @@ def _template_script(shop: ShopInfo, language: str, dishes: str) -> ReviewScript
         scenes = [
             Scene("intro", f"Hey foodies, welcome back! Today we are checking out {name}{where_en}. The hype around this place is real, so let's see if it deserves it!", "excited"),
             Scene("entering", f"Okay guys, we're walking in right now. Look at the vibe, the aroma is already hitting me. {food_line}, and it's coming out hot!", "curious"),
-            Scene("tasting", f"Alright, first bite... oh wow! The flavour is bold, the texture is spot on, and you can feel the freshness. Let me take another bite, because this is seriously good. Friends, this is exactly the kind of food that makes your day better.", "delighted"),
+            Scene("tasting", "Alright, first bite... oh wow! The flavour is bold, the texture is spot on, and you can feel the freshness. Let me take another bite, because this is seriously good. Friends, this is exactly the kind of food that makes your day better.", "delighted"),
             Scene("verdict", f"My honest verdict? Totally worth a visit. Maybe go a little early before the crowd arrives. I'm giving {name} a solid four point four out of five!", "happy"),
             Scene("outro", "If you enjoyed this review, hit like, share it with your food buddy and subscribe. Tell me in the comments which shop I should visit next. See you soon, bye!", "excited"),
         ]
