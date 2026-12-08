@@ -189,3 +189,34 @@ def test_ffmpeg_failure_raises(tmp_path, monkeypatch):
             scene_audio=[bad], character_id="arun", work_dir=tmp_path / "work", out_path=out,
         )
 
+
+@pytest.mark.render
+def test_assembler_edge_cases_and_broll(tmp_path, monkeypatch):
+    va = _reload_draft(monkeypatch)
+    scenes, audio = _draft_scenes(tmp_path)
+    out = tmp_path / "review_broll.mp4"
+
+    # Create dummy broll video file in BROLL_DIR
+    import config
+    config.BROLL_DIR.mkdir(parents=True, exist_ok=True)
+    broll_clip = config.BROLL_DIR / "test_broll.mp4"
+    subprocess.run([
+        "ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=blue:s=100x100:d=1",
+        "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono", "-t", "1",
+        "-c:v", "libx264", "-c:a", "aac", str(broll_clip)
+    ], capture_output=True, check=True)
+
+    try:
+        # Test talking head command failure fallback
+        monkeypatch.setattr("services.video_assembler.TALKING_HEAD_CMD", "nonexistent-command {image} {audio} {output}")
+        res = va.assemble_video(
+            shop_name="Broll Shop", shop_area="Area", title="Broll Title", rating=4.5,
+            scenes=scenes, scene_audio=audio, character_id="arun",
+            work_dir=tmp_path / "work", out_path=out,
+        )
+        assert res["video"].exists()
+    finally:
+        if broll_clip.exists():
+            broll_clip.unlink()
+
+

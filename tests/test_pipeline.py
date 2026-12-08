@@ -123,3 +123,139 @@ def test_pipeline_failure_handling(temp_data_dir, monkeypatch):
     assert review["stage"] == Stage.FAILED.value
     assert review["error_code"] is not None
     assert "Could not build a script" in review["error_message"]
+
+
+def test_pipeline_various_error_branches(temp_data_dir, monkeypatch, stub_tts):
+    db = temp_data_dir.database
+    
+    # 1. Test script failure (raises ScriptError or PipelineError)
+    rid1 = db.create_review("Shop 1", "", "english", "arun")
+    def mock_script_fail(shop, lang, dishes):
+        from services.script_generator import ScriptError
+        raise ScriptError("LLM failed", code="SCRIPT_FAILED")
+    monkeypatch.setattr("pipeline.generate_script", mock_script_fail)
+    from pipeline import run_pipeline
+    run_pipeline(rid1)
+    rev1 = db.get_review(rid1)
+    assert rev1["status"] == "failed"
+    assert rev1["error_code"] == "SCRIPT_FAILED"
+
+    # 2. TTS synthesis exception
+    rid2 = db.create_review("Shop 2", "", "english", "arun")
+    mock_shop = ShopInfo(name="Shop 2", area="", source="nominatim")
+    mock_script = ReviewScript(
+        title="Food Review",
+        scenes=[{"id": "intro", "text": "Hi", "emotion": "happy"}],
+        rating=4.0,
+        hashtags=[],
+        generator="template",
+    )
+    monkeypatch.setattr("pipeline.parse_shop_input", lambda inp: mock_shop)
+    monkeypatch.setattr("pipeline.generate_script", lambda s, lang, d: mock_script)
+    def mock_tts_fail(*args, **kwargs):
+        raise RuntimeError("TTS failed")
+    monkeypatch.setattr("pipeline.synthesize_voiceover", mock_tts_fail)
+    run_pipeline(rid2)
+    rev2 = db.get_review(rid2)
+    assert rev2["status"] == "failed"
+    assert rev2["error_code"] == "TTS_FAILED"
+
+    # 3. Video assembly exception
+    rid3 = db.create_review("Shop 3", "", "english", "arun")
+    monkeypatch.setattr("pipeline.synthesize_voiceover", stub_tts)
+    def mock_assemble_fail(*args, **kwargs):
+        raise RuntimeError("FFmpeg crashed")
+    monkeypatch.setattr("pipeline.assemble_video", mock_assemble_fail)
+    run_pipeline(rid3)
+    rev3 = db.get_review(rid3)
+    assert rev3["status"] == "failed"
+    assert rev3["error_code"] == "VIDEO_ASSEMBLY_FAILED"
+
+
+def test_pipeline_additional_coverage(temp_data_dir, stub_tts, monkeypatch):
+    db = temp_data_dir.database
+
+    # 1. Non-existent review ID
+    from pipeline import _as_pipeline_error, _queue_position, run_pipeline
+    assert _queue_position("non-existent") == 0
+    run_pipeline("non-existent")
+
+    # 2. GitHub Actions backend unconfigured / fallback
+    rid = db.create_review("Shop GA", "", "english", "arun")
+    monkeypatch.setattr("pipeline.RENDER_BACKEND", "github_actions")
+    monkeypatch.setattr("pipeline.is_github_actions_configured", lambda: False)
+    mock_shop = ShopInfo(name="Shop GA", area="", source="nominatim")
+    mock_script = ReviewScript(
+        title="GA Review",
+        scenes=[{"id": "intro", "text": "Hi", "emotion": "happy"}],
+        rating=4.0,
+        hashtags=[],
+        generator="template",
+    )
+    monkeypatch.setattr("pipeline.parse_shop_input", lambda inp: mock_shop)
+    monkeypatch.setattr("pipeline.generate_script", lambda s, lang, d: mock_script)
+    monkeypatch.setattr("pipeline.synthesize_voiceover", stub_tts)
+
+    def mock_assemble(*args, **kwargs):
+        out_path = Path(kwargs["out_path"])
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(b"mp4")
+        (out_path.parent / "review.mp3").write_bytes(b"mp3")
+        return {"video": str(out_path), "audio": str(out_path.parent / "review.mp3"), "duration": 1.0}
+    monkeypatch.setattr("pipeline.assemble_video", mock_assemble)
+
+    run_pipeline(rid)
+    assert db.get_review(rid)["status"] == "done"
+
+    # 3. GitHub Actions success branch & remote progress
+    rid_ga = db.create_review("Shop GA Success", "", "english", "arun")
+    monkeypatch.setattr("pipeline.is_github_actions_configured", lambda: True)
+    def mock_run_remote(rid, review, out_dir, progress_cb):
+        progress_cb("in_progress", "queued", "https://github.com/run/1")
+        (out_dir / "review.mp4").write_bytes(b"mp4")
+        (out_dir / "review.mp3").write_bytes(b"mp3")
+        (out_dir / "script.json").write_text('{"title": "Remote"}', encoding="utf-8")
+        return True
+    monkeypatch.setattr("pipeline.run_remote_render_pipeline", mock_run_remote)
+    run_pipeline(rid_ga)
+    assert db.get_review(rid_ga)["status"] == "done"
+
+    # 4. Concurrency slot waiting (semaphore already acquired)
+    rid_conc = db.create_review("Shop Conc", "", "english", "arun")
+    monkeypatch.setattr("pipeline.RENDER_BACKEND", "local")
+    from pipeline import _RENDER_SEMAPHORE
+    # Acquire semaphore so it blocks/waits
+    _RENDER_SEMAPHORE.acquire()
+    import threading
+    def release_later():
+        import time
+        time.sleep(0.2)
+        _RENDER_SEMAPHORE.release()
+    t = threading.Thread(target=release_later)
+    t.start()
+    run_pipeline(rid_conc)
+    t.join()
+    assert db.get_review(rid_conc)["status"] == "done"
+
+    # 5. TTS engine warnings (silent, espeak, gtts)
+    for engine_name in ["silent", "espeak", "gtts"]:
+        r_id = db.create_review(f"Shop {engine_name}", "", "english", "arun")
+        def make_mock_tts(en):
+            def mock_tts_engine(*args, **kwargs):
+                res = stub_tts(*args, **kwargs)
+                return TTSResult(
+                    audio_path=res.audio_path,
+                    engine_used=en,
+                    duration_sec=1.0,
+                    attempts=[],
+                    scene_audio=[],
+                )
+            return mock_tts_engine
+        monkeypatch.setattr("pipeline.synthesize_voiceover", make_mock_tts(engine_name))
+        run_pipeline(r_id)
+        assert db.get_review(r_id)["status"] == "done"
+
+    # 6. PipelineError pass-through in _as_pipeline_error
+    from services.progress import PipelineError, Stage
+    pe = PipelineError("Custom error", stage=Stage.PLACE, code="CUSTOM")
+    assert _as_pipeline_error(pe, Stage.PLACE) is pe
