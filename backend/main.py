@@ -8,6 +8,7 @@ Routes (all also available under /api/...):
   GET  /health
 Static: /media/{id}/review.mp4 (generated files) and the built React app at "/".
 """
+import json
 from concurrent.futures import ThreadPoolExecutor
 from typing import Literal
 
@@ -19,8 +20,8 @@ from pydantic import BaseModel, Field
 
 import database as db
 from config import CORS_ORIGINS, FRONTEND_DIST, LLM_API_KEY, OUTPUT_DIR
-import json
-from pipeline import active_renders
+from pipeline import active_renders, run_pipeline
+from services.characters import CHARACTERS, list_characters
 from services.cleanup import purge_old_jobs
 
 app = FastAPI(title="AI Food Reviewer Engine", version="1.0.0")

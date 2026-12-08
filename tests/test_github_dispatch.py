@@ -10,16 +10,16 @@ from __future__ import annotations
 
 import io
 import zipfile
-from pathlib import Path
+
 import httpx
 import pytest
 import respx
 
 from services.github_dispatch import (
     dispatch_render_job,
+    download_and_extract_artifact,
     locate_run_id,
     poll_run_status,
-    download_and_extract_artifact,
     redact_token,
 )
 from services.progress import RemoteRenderError

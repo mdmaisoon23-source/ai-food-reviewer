@@ -24,9 +24,19 @@ from pathlib import Path
 from typing import Callable, Optional
 
 import database as db
-from config import ACTIONS_FALLBACK_LOCAL, MAX_CONCURRENT_RENDERS, OUTPUT_DIR, RENDER_BACKEND, STEP_MAX_RETRIES, WORK_DIR
+from config import (
+    ACTIONS_FALLBACK_LOCAL,
+    MAX_CONCURRENT_RENDERS,
+    OUTPUT_DIR,
+    RENDER_BACKEND,
+    STEP_MAX_RETRIES,
+    WORK_DIR,
+)
 from services.characters import get_character
-from services.github_dispatch import is_github_actions_configured, run_remote_render_pipeline
+from services.github_dispatch import (
+    is_github_actions_configured,
+    run_remote_render_pipeline,
+)
 from services.place_parser import ShopInfo, parse_shop_input
 from services.progress import (
     PipelineError,

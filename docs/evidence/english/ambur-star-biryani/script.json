@@ -1,0 +1,38 @@
+{
+  "title": "Anna Nagar Biryani Blast at Ambur Star! 😋",
+  "rating": 4.3,
+  "hashtags": [
+    "#foodreview",
+    "#streetfood"
+  ],
+  "scenes": [
+    {
+      "id": "intro",
+      "text": "Hey guys! I'm here in Anna Nagar, right outside Ambur Star Biryani, the spot everyone’s buzzing about. Let’s dive into some legendary biryani, macha!",
+      "emotion": "excited"
+    },
+    {
+      "id": "entering",
+      "text": "I push the door, the aroma hits me instantly. The friendly staff hands me a steaming plate of their classic biryani.",
+      "emotion": "curious"
+    },
+    {
+      "id": "tasting",
+      "text": "The rice is fluffy, each grain separate and bright. Tender meat soaks up the deep, caramel‑spiced gravy. Fragrant saffron and toasted cumin hit my nose—pure magic. A perfect warm kick of spice balances a subtle sweet undertone, making me go ‘semma!’",
+      "emotion": "delighted"
+    },
+    {
+      "id": "verdict",
+      "text": "Overall, this biryani nails the classic flavor with a fresh vibe. I’m rating it 4.3 out of 5—definitely worth the stop!",
+      "emotion": "happy"
+    },
+    {
+      "id": "outro",
+      "text": "Hit like, share with your foodie friends, and smash that subscribe button! Drop a comment on where I should hunt next, friends!",
+      "emotion": "excited"
+    }
+  ],
+  "generator": "llm",
+  "warnings": [],
+  "duration": 59.3
+}

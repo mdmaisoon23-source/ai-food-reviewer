@@ -64,7 +64,12 @@ Without `GROQ_API_KEY` a built-in template script is used, so you can test every
 Free-tier notes: the service sleeps after ~15 min idle (first load ~1 min); CPU is small, so a 60 s video takes several minutes;
 disk is ephemeral, so generated files vanish on redeploy/restart (download what you want to keep).
 
-## Realistic human (free GPU via Google Colab)
+## Documentation & Testing
+
+- **Testing Guide:** [`docs/TESTING.md`](docs/TESTING.md)
+- **Costs & Free-Tier Limits:** [`docs/COSTS.md`](docs/COSTS.md)
+- **GitHub Actions Remote Render Guide:** [`docs/ACTIONS_RENDER.md`](docs/ACTIONS_RENDER.md)
+- **Technical Decisions Log:** [`docs/DECISIONS.md`](docs/DECISIONS.md)
 
 Render's free CPU cannot run realistic talking-head models. Run them on a free Colab GPU and let the Render app call it:
 

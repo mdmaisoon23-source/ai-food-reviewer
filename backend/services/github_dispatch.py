@@ -10,7 +10,6 @@ MASTER_PROMPT 5.7 Part B:
 from __future__ import annotations
 
 import io
-import json
 import logging
 import time
 import zipfile
@@ -20,7 +19,6 @@ from typing import Optional
 import httpx
 
 from config import (
-    ACTIONS_FALLBACK_LOCAL,
     ACTIONS_POLL_INTERVAL_SEC,
     ACTIONS_TIMEOUT_SEC,
     GITHUB_REF,

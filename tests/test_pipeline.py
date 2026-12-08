@@ -1,6 +1,5 @@
 """Tests for backend/pipeline.py (MASTER_PROMPT 5.6 and 9.6)."""
 from pathlib import Path
-from unittest.mock import patch
 
 from services.place_parser import ShopInfo
 from services.progress import Stage
