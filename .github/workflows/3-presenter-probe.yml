@@ -1,0 +1,189 @@
+name: Presenter Probe
+
+# One-off benchmark: renders a short Tamil talking-head clip with SadTalker on a
+# free GitHub Actions CPU runner and commits the result + timings so the quality
+# and speed can be inspected. Manual only.
+
+on:
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: 'Seconds of Tamil audio to render'
+        required: false
+        default: '3'
+      preprocess:
+        description: 'SadTalker preprocess mode (crop or full)'
+        required: false
+        default: 'crop'
+      size:
+        description: 'SadTalker render size (256 or 512)'
+        required: false
+        default: '256'
+
+permissions:
+  contents: write
+
+env:
+  ST_DIR: /home/runner/sadtalker
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.10
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: System packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg libgl1 libglib2.0-0 wget
+
+      - name: Cache SadTalker code and checkpoints
+        uses: actions/cache@v4
+        with:
+          path: /home/runner/sadtalker
+          key: sadtalker-code-ckpt-v1
+
+      - name: Fetch SadTalker code and checkpoints
+        run: |
+          set -euo pipefail
+          mkdir -p "$ST_DIR"
+          if [ ! -d "$ST_DIR/SadTalker/.git" ]; then
+            git clone --depth 1 https://github.com/OpenTalker/SadTalker.git "$ST_DIR/SadTalker"
+          fi
+          cd "$ST_DIR/SadTalker"
+          mkdir -p checkpoints
+          dl () { if [ -s "$2" ]; then echo "have $2"; else wget -q --tries=3 -O "$2" "$1"; fi; }
+          dl https://github.com/OpenTalker/SadTalker/releases/download/v0.0.2-rc/SadTalker_V0.0.2_256.safetensors checkpoints/SadTalker_V0.0.2_256.safetensors
+          dl https://github.com/OpenTalker/SadTalker/releases/download/v0.0.2-rc/mapping_00229-model.pth.tar checkpoints/mapping_00229-model.pth.tar
+          dl https://github.com/OpenTalker/SadTalker/releases/download/v0.0.2-rc/mapping_00109-model.pth.tar checkpoints/mapping_00109-model.pth.tar
+          ls -l checkpoints
+          du -sh checkpoints
+
+      - name: Install Python deps
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          pip install --no-cache-dir torch==2.0.1 torchvision==0.15.2 torchaudio==2.0.2 \
+            --index-url https://download.pytorch.org/whl/cpu
+          pip install --no-cache-dir \
+            "numpy==1.23.5" "scipy==1.10.1" "scikit-image==0.21.0" "kornia==0.6.12" \
+            "librosa==0.10.1" "numba==0.57.1" "resampy==0.4.2" "face-alignment==1.3.5" \
+            "imageio==2.31.6" "imageio-ffmpeg==0.4.9" "pydub==0.25.1" "yacs==0.1.8" \
+            "joblib==1.3.2" pyyaml tqdm "safetensors==0.4.1" "av==10.0.0" \
+            addict future lmdb opencv-python-headless yapf requests \
+            "basicsr==1.4.2" "facexlib==0.3.0" "gfpgan==1.3.8" edge-tts
+
+      - name: Import check
+        run: |
+          set -euo pipefail
+          cd "$ST_DIR/SadTalker"
+          python - <<'PY'
+          import torch, torchvision, numpy, cv2, librosa
+          print("torch", torch.__version__, "torchvision", torchvision.__version__)
+          print("numpy", numpy.__version__, "cv2", cv2.__version__)
+          import gfpgan, basicsr, facexlib, face_alignment
+          print("gfpgan/basicsr/facexlib/face_alignment ok")
+          from src.utils.preprocess import CropAndExtract
+          from src.facerender.animate import AnimateFromCoeff
+          print("sadtalker modules import ok")
+          PY
+
+      - name: Make Tamil sample audio
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import asyncio
+          import edge_tts
+
+          TEXT = ("இந்த பிரியாணி ரொம்ப சுவையா இருக்கு. அம்பூர் ஸ்டார் பிரியாணியில "
+                  "மட்டன் பிரியாணி ஆர்டர் பண்ணோம், வாசனையே அருமையா இருந்தது.")
+
+          async def main():
+              c = edge_tts.Communicate(TEXT, "ta-IN-PallaviNeural")
+              await c.save("sample_ta_full.mp3")
+
+          asyncio.run(main())
+          PY
+          ffmpeg -y -loglevel error -i sample_ta_full.mp3 -t "${{ inputs.seconds }}" sample_ta.mp3
+          ffprobe -v error -show_entries format=duration -of default=nw=1:nk=1 sample_ta.mp3
+
+      - name: Normalise presenter portrait filename
+        run: |
+          set -uo pipefail
+          cd "$GITHUB_WORKSPACE"
+          f=$(ls backend/assets/characters/*presenter*.png 2>/dev/null | head -1 || true)
+          echo "portrait found: ${f:-none}"
+          if [ -n "${f:-}" ] && [ "$(basename "$f")" != "presenter.png" ]; then
+            git mv "$f" backend/assets/characters/presenter.png
+            git -c user.name=instinct-agent -c user.email=agent@instinct.com commit -m "chore: normalise presenter portrait filename" || true
+            git push || true
+          fi
+          ls -l backend/assets/characters/
+
+      - name: Render with SadTalker (CPU)
+        run: |
+          set -euo pipefail
+          mkdir -p docs/evidence/presenter
+          cd "$ST_DIR/SadTalker"
+          START=$(date +%s)
+          set +e
+          python inference.py \
+            --driven_audio "$GITHUB_WORKSPACE/sample_ta.mp3" \
+            --source_image "$GITHUB_WORKSPACE/backend/assets/characters/presenter.png" \
+            --result_dir "$GITHUB_WORKSPACE/docs/evidence/presenter/raw" \
+            --checkpoint_dir "$ST_DIR/SadTalker/checkpoints" \
+            --cpu --size "${{ inputs.size }}" --preprocess "${{ inputs.preprocess }}" --still \
+            > "$GITHUB_WORKSPACE/docs/evidence/presenter/inference.log" 2>&1
+          RC=$?
+          set -e
+          END=$(date +%s)
+          echo "rc=$RC seconds=$((END-START))"
+          tail -30 "$GITHUB_WORKSPACE/docs/evidence/presenter/inference.log"
+          echo "$RC" > "$GITHUB_WORKSPACE/docs/evidence/presenter/exit_code.txt"
+          echo "$((END-START))" > "$GITHUB_WORKSPACE/docs/evidence/presenter/inference_seconds.txt"
+          find "$GITHUB_WORKSPACE/docs/evidence/presenter/raw" -name '*.mp4' -printf '%p %s\n' || true
+
+      - name: Collect evidence
+        if: always()
+        run: |
+          set -uo pipefail
+          cd "$GITHUB_WORKSPACE/docs/evidence/presenter"
+          MP4=$(find raw -name '*.mp4' | head -1)
+          if [ -n "$MP4" ]; then
+            cp "$MP4" sample.mp4
+            ffprobe -v error -show_entries stream=width,height,r_frame_rate,nb_frames:format=duration \
+              -of json sample.mp4 > probe.json
+            ffmpeg -y -loglevel error -i sample.mp4 -vf "select='eq(n\,10)+eq(n\,40)+eq(n\,70)',scale=iw*2:-1,tile=3x1" -frames:v 1 frames.png || true
+            ffmpeg -y -loglevel error -ss 1 -i sample.mp4 -frames:v 1 frame_1s.png || true
+          fi
+          rm -rf raw
+          cp "$GITHUB_WORKSPACE/sample_ta.mp3" sample_ta.mp3 || true
+          {
+            echo "{"
+            echo "  \"seconds_of_audio\": \"${{ inputs.seconds }}\","
+            echo "  \"preprocess\": \"${{ inputs.preprocess }}\","
+            echo "  \"size\": \"${{ inputs.size }}\","
+            echo "  \"runner\": \"ubuntu-latest 2 vCPU\","
+            echo "  \"inference_seconds\": \"$(cat inference_seconds.txt 2>/dev/null)\","
+            echo "  \"exit_code\": \"$(cat exit_code.txt 2>/dev/null)\""
+            echo "}"
+          } > timings.json
+          ls -l
+          cat timings.json
+
+      - name: Commit evidence
+        if: always()
+        run: |
+          set -uo pipefail
+          git config user.name "instinct-agent"
+          git config user.email "agent@instinct.com"
+          git add -A docs/evidence/presenter
+          git commit -m "probe: SadTalker CPU render evidence (${{ inputs.seconds }}s, ${{ inputs.preprocess }}, ${{ inputs.size }}px)" || echo "nothing to commit"
+          git push
