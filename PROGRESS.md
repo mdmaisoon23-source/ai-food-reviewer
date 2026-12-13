@@ -3,3 +3,11 @@
 ## 2026-12-08
 - Build continuation kicked off (Instinct task agent), per Mohammed's instruction: master prompt from Claude, build with OpenCode subagents, push after every step, completely free stack.
 - Verified write access to this repo with the existing vault "GitHub token".
+
+## 2026-12-14
+- Realistic human presenter (Instinct task agent), at Mohammed's request: the cartoon avatar is replaced by a photoreal portrait lip-synced to the voiceover.
+  - `backend/services/presenter.py`: engine behind `PRESENTER_ENGINE` (`avatar` | `sadtalker` | `worker`), presenter-scene selection, per-clip fallback to the cartoon, optional render-on-sped-up-audio speedup.
+  - `video_assembler.py`: presenter inset overlaid only during its own scene, cartoon suppressed there; old `TALKING_HEAD_URL/CMD` configs still work.
+  - `backend/assets/characters/presenter.png`: AI-generated fictional portrait (no real likeness).
+  - `docs/PRESENTER.md`: licence table, real timings (SadTalker CPU ~85 min per 11.3 s at 256 px on 2 vCPU, ~113 s on a free Colab T4), and the free-GPU options.
+  - Wav2Lip is deliberately not used: its weights are non-commercial only.
