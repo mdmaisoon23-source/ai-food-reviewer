@@ -1,1 +1,1 @@
-{"audio_seconds":3,"size":256,"preprocess":"crop","runner":"ubuntu-latest 2 vCPU","inference_seconds":null,"exit_code":null}
+{"audio_seconds":3,"size":256,"preprocess":"crop","runner":"ubuntu-latest 2 vCPU","inference_seconds":535,"exit_code":0}
