@@ -57,6 +57,24 @@ TALKING_HEAD_TOKEN = os.getenv("TALKING_HEAD_TOKEN", "")
 # Your own realistic face photo (a licensed/AI-generated fictional person, or yourself). Used instead of the cartoon.
 PORTRAIT_PATH = Path(os.getenv("PORTRAIT_PATH", ASSETS_DIR / "characters" / "portrait.png"))
 
+# ---- Realistic human presenter (services/presenter.py, docs/PRESENTER.md) ----
+# avatar    = the built-in cartoon (default, always works)
+# sadtalker = SadTalker on this machine: minutes per scene on a GPU, ~7.5 min of CPU per
+#             second of speech, so only practical for short segments or batch runs
+# worker    = a free-GPU worker (colab/head_worker.py) at TALKING_HEAD_URL
+PRESENTER_ENGINE = os.getenv("PRESENTER_ENGINE", "avatar").strip().lower()
+# Scenes the human presenter appears in; the rest stays on B-roll and captions.
+PRESENTER_SCENES = os.getenv("PRESENTER_SCENES", "intro,verdict")
+# Photoreal portrait to animate. Falls back to PORTRAIT_PATH, then to the cartoon.
+PRESENTER_PORTRAIT = Path(os.getenv("PRESENTER_PORTRAIT", ASSETS_DIR / "characters" / "presenter.png"))
+PRESENTER_SIZE = int(os.getenv("PRESENTER_SIZE", "256"))
+PRESENTER_ENHANCER = os.getenv("PRESENTER_ENHANCER", "")  # gfpgan or RestoreFormer
+# Render on sped-up audio, then slow the clip back down: halves/quarters the compute,
+# costs motion frames (PRESENTER_SPEEDUP=2 gives an effective 12.5 fps presenter).
+PRESENTER_SPEEDUP = float(os.getenv("PRESENTER_SPEEDUP", "1"))
+PRESENTER_TIMEOUT = int(os.getenv("PRESENTER_TIMEOUT", str(6 * 3600)))
+PRESENTER_WORK_DIR = Path(os.getenv("PRESENTER_WORK_DIR", DATA_DIR / "presenter"))
+
 # ---- Misc ----
 HTTP_USER_AGENT = "AIFoodReviewerEngine/1.0"
 CORS_ORIGINS = [o.strip() for o in os.getenv("CORS_ORIGINS", "*").split(",") if o.strip()]
