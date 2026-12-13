@@ -207,14 +207,17 @@ def test_assembler_edge_cases_and_broll(tmp_path, monkeypatch):
     ], capture_output=True, check=True)
 
     try:
-        # Test talking head command failure fallback
-        monkeypatch.setattr("services.video_assembler.TALKING_HEAD_CMD", "nonexistent-command {image} {audio} {output}")
+        # Test presenter command failure fallback: a broken engine must fall back to the avatar
+        monkeypatch.setattr(config, "TALKING_HEAD_CMD", "nonexistent-command {image} {audio} {output}")
+        monkeypatch.setattr(config, "PRESENTER_ENGINE", "worker")
+        monkeypatch.setattr(config, "TALKING_HEAD_URL", "")
         res = va.assemble_video(
             shop_name="Broll Shop", shop_area="Area", title="Broll Title", rating=4.5,
             scenes=scenes, scene_audio=audio, character_id="arun",
             work_dir=tmp_path / "work", out_path=out,
         )
         assert res["video"].exists()
+        assert res["presenter"] == "avatar"
     finally:
         if broll_clip.exists():
             broll_clip.unlink()
