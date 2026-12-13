@@ -9,13 +9,14 @@ Pipeline
   3. FFmpeg mixes the voiceover with background music (auto-ducked under the voice) and muxes
      the final MP4 (+ SRT subtitles and a poster image).
 
-Optional: set TALKING_HEAD_CMD to run an external talking-head engine (Wav2Lip, SadTalker, a
-ComfyUI/LTX wrapper, ...) per scene; its clips replace the built-in animated avatar.
+Optional: set PRESENTER_ENGINE=sadtalker (or worker) to replace the built-in cartoon avatar with
+a realistic human presenter lip-synced to the voiceover. See services/presenter.py and
+docs/PRESENTER.md. Only the scenes in PRESENTER_SCENES get the presenter; the rest of the video
+stays on B-roll and captions. Any failure falls back to the cartoon avatar.
 """
 from __future__ import annotations
 
 import math
-import shlex
 import struct
 import subprocess
 import wave
@@ -32,16 +33,12 @@ from config import (
     BROLL_DIR,
     FFMPEG_PRESET,
     MUSIC_DIR,
-    PORTRAIT_PATH,
-    TALKING_HEAD_CMD,
-    TALKING_HEAD_TIMEOUT,
-    TALKING_HEAD_TOKEN,
-    TALKING_HEAD_URL,
     VIDEO_FPS,
     VIDEO_HEIGHT,
     VIDEO_WIDTH,
 )
-from services.characters import avatar_sprite, get_character, portrait
+from services import presenter as presenter_service
+from services.characters import avatar_sprite, get_character
 from services.fonts import draw_text, text_width, wrap_text
 from services.text_layout import fit_text_to_box, render_fit, title_font_path
 from services.tts_service import SceneAudio, concat_audio
@@ -57,6 +54,10 @@ BASE_W, BASE_H = 720, 1280
 TITLE_TOP_FRAC = 0.115      # 220 / 1920
 TITLE_SIDE_FRAC = 0.06      # 64 / 1080
 TITLE_HEIGHT_FRAC = 0.19    # 360 / 1920
+
+# Presenter inset: width as a fraction of the frame, top edge as a fraction of the height.
+PRESENTER_WIDTH_FRAC = 0.66
+PRESENTER_TOP_FRAC = 0.27
 
 SCENE_THEMES = {
     "intro":    {"sky": ((255, 154, 90), (120, 70, 150)), "label": "INTRO"},
@@ -106,10 +107,11 @@ def assemble_video(*, shop_name: str, shop_area: str, title: str, rating: float,
     total = t0
     n_frames = int(math.ceil(total * fps))
 
-    # ---- optional external talking-head clips --------------------------------------------------
-    progress(66, "Talking-head engine" if (TALKING_HEAD_CMD or TALKING_HEAD_URL) else "Preparing avatar")
-    head_clips = _run_talking_head(character_id, scene_audio, work_dir) if (TALKING_HEAD_CMD or TALKING_HEAD_URL) else None
-    use_builtin_avatar = head_clips is None
+    # ---- realistic human presenter (optional; falls back to the cartoon avatar) -----------------
+    presenter = presenter_service.plan(character_id)
+    progress(66, f"Presenter ({presenter.engine})" if presenter.enabled else "Preparing avatar")
+    presenter_clips = presenter_service.render_presenter_clips(character_id, scene_audio, work_dir, progress)
+    use_builtin_avatar = presenter_clips is None
 
     # ---- captions + srt --------------------------------------------------------------------------
     captions = _build_captions(scene_audio, timeline)
@@ -120,7 +122,8 @@ def assemble_video(*, shop_name: str, shop_area: str, title: str, rating: float,
     silent = work_dir / "silent.mp4"
     envelope = _audio_envelope(voice_path, fps, n_frames)
     renderer = FrameRenderer(W, H, fps, shop_name, shop_area, title, rating, character_id, timeline, captions,
-                             envelope, draw_avatar=use_builtin_avatar)
+                             envelope, draw_avatar=use_builtin_avatar,
+                             hide_avatar_scenes=set(presenter_clips or ()))
     poster_frame = int(n_frames * 0.55)
     poster_path = out_path.with_suffix(".jpg")
 
@@ -151,9 +154,9 @@ def assemble_video(*, shop_name: str, shop_area: str, title: str, rating: float,
 
     # ---- optional overlay of external avatar clips ---------------------------------------------
     video_in = silent
-    if head_clips:
-        progress(93, "Overlaying talking-head clips")
-        video_in = _overlay_head_clips(silent, head_clips, work_dir, W, H)
+    if presenter_clips:
+        progress(93, "Overlaying the presenter")
+        video_in = _overlay_presenter_clips(silent, presenter_clips, timeline, work_dir, W, H)
 
     # ---- audio mix + mux -----------------------------------------------------------------------
     progress(95, "Mixing audio & music")
@@ -164,7 +167,8 @@ def assemble_video(*, shop_name: str, shop_area: str, title: str, rating: float,
     audio_out.write_bytes(voice_path.read_bytes())
     progress(100, "Done")
     return {"video": out_path, "audio": audio_out, "srt": srt_path, "poster": poster_path,
-            "duration": round(total, 1), "talking_head": bool(head_clips)}
+            "duration": round(total, 1), "talking_head": bool(presenter_clips),
+            "presenter": presenter.engine if presenter_clips else "avatar"}
 
 
 # ============================================================================ captions / srt
@@ -284,68 +288,59 @@ def _mux(video: Path, voice: Path, music: Path, total: float, out: Path) -> None
         raise RuntimeError("FFmpeg mux failed: " + r.stderr[-600:])
 
 
-# ============================================================================ talking-head hook
-def _run_talking_head(character_id: str, scene_audio: list[SceneAudio], work_dir: Path) -> Optional[list[Path]]:
-    """Per-scene realistic talking-head clips from a remote GPU worker (TALKING_HEAD_URL) or a local
-    command (TALKING_HEAD_CMD). Returns clip paths, or None to fall back to the built-in avatar."""
-    img = work_dir / "portrait.png"
-    if PORTRAIT_PATH.exists():
-        Image.open(PORTRAIT_PATH).convert("RGB").resize((512, 512), Image.LANCZOS).save(img)
-    else:
-        portrait(character_id, 512).save(img)
-    clips: list[Path] = []
-    for _, sa in enumerate(scene_audio):
-        out = work_dir / f"head_{sa.scene_id}.mp4"
-        try:
-            if TALKING_HEAD_URL:
-                _remote_head(img, sa.path, out)
-            else:
-                args = [a.format(image=str(img), audio=str(sa.path), output=str(out)) for a in shlex.split(TALKING_HEAD_CMD)]
-                subprocess.run(args, check=True, timeout=TALKING_HEAD_TIMEOUT, capture_output=True)
-        except Exception as exc:  # noqa: BLE001
-            print(f"[talking-head] failed on scene {sa.scene_id}: {exc!r}; using built-in avatar")
-            return None
-        if not out.exists() or out.stat().st_size < 1000:
-            return None
-        clips.append(out)
-    return clips
+# ============================================================================ presenter overlay
+def _overlay_presenter_clips(base: Path, clips: dict[str, Path], timeline: list[Timeline],
+                             work_dir: Path, W: int, H: int) -> Path:
+    """Overlay each presenter clip on its own scene window as a face-cam inset.
 
-
-def _remote_head(image: Path, audio: Path, out: Path) -> None:
-    import httpx
-
-    headers = {"X-Token": TALKING_HEAD_TOKEN} if TALKING_HEAD_TOKEN else {}
-    with open(image, "rb") as fi, open(audio, "rb") as fa:
-        r = httpx.post(f"{TALKING_HEAD_URL}/animate", headers=headers, timeout=TALKING_HEAD_TIMEOUT,
-                       files={"image": ("portrait.png", fi, "image/png"), "audio": ("scene.mp3", fa, "audio/mpeg")})
-    r.raise_for_status()
-    out.write_bytes(r.content)
-
-
-def _overlay_head_clips(base: Path, clips: list[Path], work_dir: Path, W: int, H: int) -> Path:
-    inputs, chains = [], []
-    for i, c in enumerate(clips):
-        inputs += ["-i", str(c)]
-        chains.append(f"[{i + 1}:v]scale={int(W * 0.66)}:-2,setsar=1,fps={VIDEO_FPS},format=yuv420p[h{i}]")
-    concat = "".join(f"[h{i}]" for i in range(len(clips))) + f"concat=n={len(clips)}:v=1:a=0[head]"
-    graph = ";".join(chains + [concat, f"[0:v][head]overlay=x=(W-w)/2:y={int(H * 0.27)}:eof_action=pass[v]"])
-    out = work_dir / "with_heads.mp4"
-    r = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(base), *inputs, "-filter_complex", graph, "-map", "[v]",
-                        "-c:v", "libx264", "-preset", FFMPEG_PRESET, "-crf", "23", "-pix_fmt", "yuv420p", str(out)],
+    Each clip only appears during the scene it belongs to; the other scenes stay on B-roll.
+    """
+    windows = {tl.scene_id: (tl.start, tl.end) for tl in timeline}
+    inputs: list[str] = []
+    chains: list[str] = []
+    prev = "0:v"
+    idx = 1
+    w = max(2, int(W * PRESENTER_WIDTH_FRAC) // 2 * 2)
+    y = int(H * PRESENTER_TOP_FRAC)
+    for scene_id, clip in clips.items():
+        if scene_id not in windows or not Path(clip).exists():
+            continue
+        start, end = windows[scene_id]
+        dur = max(0.2, end - start)
+        inputs += ["-i", str(clip)]
+        chains.append(
+            f"[{idx}:v]trim=duration={dur:.3f},setpts=PTS-STARTPTS+{start:.3f}/TB,"
+            f"scale={w}:-2,setsar=1,fps={VIDEO_FPS},format=yuv420p[p{idx}]"
+        )
+        chains.append(
+            f"[{prev}][p{idx}]overlay=x=(W-w)/2:y={y}:eof_action=pass:repeatlast=0:"
+            f"enable='between(t,{start:.3f},{end:.3f})'[v{idx}]"
+        )
+        prev = f"v{idx}"
+        idx += 1
+    if idx == 1:
+        return base
+    out = work_dir / "with_presenter.mp4"
+    r = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(base), *inputs,
+                        "-filter_complex", ";".join(chains), "-map", f"[{prev}]",
+                        "-c:v", "libx264", "-preset", FFMPEG_PRESET, "-crf", "23",
+                        "-pix_fmt", "yuv420p", str(out)],
                        capture_output=True, text=True)
     if r.returncode != 0:
-        print("[talking-head] overlay failed:", r.stderr[-300:])
+        print("[presenter] overlay failed:", r.stderr[-400:])
         return base
     return out
 
 
 # ============================================================================ frame renderer
 class FrameRenderer:
-    def __init__(self, W, H, fps, shop_name, shop_area, title, rating, character_id, timeline, captions, envelope, draw_avatar=True):
+    def __init__(self, W, H, fps, shop_name, shop_area, title, rating, character_id, timeline, captions, envelope,
+                 draw_avatar=True, hide_avatar_scenes=()):
         self.W, self.H, self.fps, self.k = W, H, fps, W / BASE_W
         self.shop_name, self.shop_area, self.title, self.rating = shop_name, shop_area, title, rating
         self.cid, self.timeline, self.captions, self.env = character_id, timeline, captions, envelope
         self.draw_avatar = draw_avatar
+        self.hide_avatar_scenes = set(hide_avatar_scenes)
         self.char = get_character(character_id)
         self._bg_cache: dict[str, Image.Image] = {}
         self._cap_cache: dict[str, Image.Image] = {}
@@ -555,7 +550,7 @@ class FrameRenderer:
         if tl.scene_id == "verdict":
             sc = 1.0 + 0.03 * math.sin(t * 3)
 
-        if self.draw_avatar:
+        if self.draw_avatar and tl.scene_id not in self.hide_avatar_scenes:
             sp = self._sprite(0 if chew else mouth, blink, brows, chew, sc)
             ay = self.S(1000) - sp.height + int(bob)
             if tl.scene_id == "tasting":
