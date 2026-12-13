@@ -44,7 +44,7 @@ portrait is absent, the video renders exactly as before.
 
 | Engine | Licence | Runs on | Reality |
 | --- | --- | --- | --- |
-| SadTalker | Apache-2.0 (repo) | CPU or GPU | Photo + audio to a talking head with head motion and blinks. GPU: 11 s clip in ~113 s on a free Colab T4. CPU: the same clip in ~85 minutes on 2 vCPU. |
+| SadTalker | Apache-2.0 (repo) | CPU or GPU | Photo + audio to a talking head with head motion and blinks. GPU: 11 s clip in ~113 s on a free Colab T4. CPU: our own run on a free Actions runner did 3 s of speech in 535 s, about 3 minutes of compute per second of speech. |
 | LivePortrait | MIT | GPU | Better motion, but audio-driven lip-sync needs a separate motion model (JoyVASA), which is diffusion and far slower on CPU. |
 | MuseTalk | MIT | GPU | Good mouth quality, needs a source video, mouth only. |
 | LatentSync | Apache-2.0 | GPU | Diffusion; minutes per second even on a GPU. |
@@ -57,9 +57,11 @@ reproduced on the free GitHub Actions runner; see `docs/evidence/presenter/timin
 
 - Cost: zero. SadTalker is Apache-2.0, the models are free downloads, and the render runs on the
   free GitHub Actions runner (public repo) or on a free Colab T4.
-- CPU-only free hosting: roughly 7.5 minutes of compute per second of presenter. A 10-second
-  presenter is about 75 minutes of runner time. It works as an unattended batch job and is not
-  usable for a 50-second review with the presenter on screen throughout.
+- CPU-only free hosting: measured at 535 s for a 3-second clip on the free runner, so about
+  3 minutes of compute per second of presenter (the SadTalker project reports a slower 2-vCPU
+  machine at ~7.5 minutes per second). A 10-second presenter is roughly 30 minutes of runner
+  time: fine as an unattended batch job, not usable for a 50-second review with the presenter on
+  screen throughout.
 - Free GPU: about 10x faster than real time, so a 40-second review takes roughly 7 minutes.
 
 ## Rendering on a free GPU
