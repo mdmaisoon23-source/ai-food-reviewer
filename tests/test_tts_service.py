@@ -187,7 +187,10 @@ def test_voice_mapping_english_female(monkeypatch, tmp_path):
 
 # --------------------------------------------------------------------------- espeak absent -> silent fallback (no import crash)
 
-def test_offline_tts_silent_when_espeak_absent(tmp_path):
+def test_offline_tts_silent_when_espeak_absent(tmp_path, monkeypatch):
+    # Pretend no espeak binary exists: CI runners install espeak-ng, so relying on the
+    # machine's real PATH made this test fail there while passing on a bare box.
+    monkeypatch.setattr("shutil.which", lambda _name: None)
     out = tmp_path / "offline.mp3"
     engine = _offline_tts("hello world this is a test", "en", out)
     assert engine == "silent"
