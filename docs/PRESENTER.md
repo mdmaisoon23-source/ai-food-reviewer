@@ -78,7 +78,49 @@ the UI and dispatches work elsewhere.
    started by hand and dies when the tab closes.
 3. **Kaggle notebooks (fast, unattended).** Free GPU hours, and a "Save & Run All" kernel keeps
    running after the browser closes. Needs a Kaggle API token in the repo secrets and a small
-   dispatcher. Not built yet.
+   dispatcher. Design below; not built yet.
+
+### Kaggle dispatcher: design
+
+The goal is GPU speed with nothing left open: no Colab tab, no PC, no card. A free Kaggle account
+gets 30 GPU-hours a week (P100 or 2xT4 per session), and a "Save & Run All" kernel keeps running
+after the browser closes, for up to about 9 hours.
+
+**What it needs from Mohammed.** One Kaggle API token, created in his own account (Settings -> API
+-> Create New Token), stored as the repo secrets `KAGGLE_USERNAME` and `KAGGLE_KEY`. The account
+stays his; nothing else is shared.
+
+**What the repo sends.** Per render, the dispatcher (a sibling of `services/github_dispatch.py`)
+takes the TTS audio of the presenter scenes plus the portrait, base64s them into a generated
+`kaggle/presenter_job/kernel.py` built from a checked-in template, and writes a
+`kernel-metadata.json` with `enable_gpu: true`, `enable_internet: true` and the private
+`sadtalker-engine` dataset attached (SadTalker code plus the 1.5 GB of checkpoints, uploaded once,
+so no run downloads them). Then `kaggle kernels push -p kaggle/presenter_job`.
+
+**What happens inside the kernel.** Decode the audio and portrait, run SadTalker per scene with the
+same flags the CPU path uses (`--size 256 --preprocess crop --still`), write `clip_<scene>.mp4`
+into `/kaggle/working`. About 7 minutes for 40 seconds of speech on a T4.
+
+**Where the clip comes back.** The dispatcher polls `kaggle kernels status` every 30 seconds. On
+`complete` it runs `kaggle kernels output <kernel> -p work_dir`, which pulls `/kaggle/working`
+down, and hands the clips to the normal assembler. Nothing is published anywhere public.
+
+**When the run fails.**
+- Kernel status `error`: pull the kernel log, keep its last 40 lines on the job record, fall back
+  to the cartoon avatar and finish the video.
+- GPU quota exhausted: Kaggle reports it in the log; fall back to the cartoon and note the quota
+  reset on the job record. A quota failure must never leave a job stuck.
+- Timeout: hard cap of 25 minutes per render (a 40-second review needs about 7). On timeout,
+  cancel the kernel and fall back.
+- Push rejected (bad token, renamed dataset): record the Kaggle error and fall back. The presenter
+  engine is never the reason a video fails.
+- One kernel per job at a time; the existing job queue already serialises renders.
+
+**What it costs.** Zero. 30 GPU-hours a week is roughly 250 reviews at 7 minutes each.
+
+**What is not decided yet.** Whether the clips come back through `kernels output` (simplest) or a
+versioned dataset (survives a kernel timeout), and whether to keep a warm kernel between jobs
+(faster, burns quota). Both are implementation choices, not blockers.
 
 ## Responsible use
 
