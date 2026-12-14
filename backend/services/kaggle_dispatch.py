@@ -65,6 +65,99 @@ def _kaggle(args: list[str], timeout: int = 300) -> subprocess.CompletedProcess:
 
 
 # --------------------------------------------------------------------------- job building
+# --------------------------------------------------------------------------- quota guard
+def _state_path() -> Path:
+    return Path(cfg.PRESENTER_WORK_DIR) / "kaggle_state.json"
+
+
+def _load_state() -> dict:
+    try:
+        return json.loads(_state_path().read_text())
+    except Exception:  # noqa: BLE001 - a missing or corrupt state file just means "no history"
+        return {}
+
+
+def _save_state(state: dict) -> None:
+    try:
+        path = _state_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(state, indent=2))
+    except Exception as exc:  # noqa: BLE001 - never let bookkeeping break a render
+        logger.warning("[kaggle] could not write the quota state: %r", exc)
+
+
+def record_outcome(kind: str, elapsed_sec: float, reason: str = "") -> dict:
+    """Remember how the last kernel went. ``kind`` is complete, error or timeout."""
+    state = _load_state()
+    if kind == "complete":
+        state["consecutive_timeouts"] = 0
+        state["last_reason"] = ""
+    elif kind == "timeout":
+        state["consecutive_timeouts"] = int(state.get("consecutive_timeouts", 0)) + 1
+        state["last_reason"] = reason or "kernel did not finish in time"
+        # A timed-out kernel keeps running, so the quota it burned is the time we waited.
+        state["quota_hours_burned"] = round(float(state.get("quota_hours_burned", 0.0)) + elapsed_sec / 3600.0, 3)
+    state["last_kind"] = kind
+    state["last_elapsed_sec"] = round(float(elapsed_sec), 1)
+    _save_state(state)
+    return state
+
+
+def quota_guard() -> Optional[str]:
+    """A reason to stop dispatching, or None when it is fine to try again."""
+    state = _load_state()
+    limit = int(cfg.KAGGLE_MAX_CONSECUTIVE_TIMEOUTS or 0)
+    streak = int(state.get("consecutive_timeouts", 0))
+    if limit and streak >= limit:
+        return (
+            f"{streak} Kaggle kernels in a row timed out; the last one burned about "
+            f"{state.get('quota_hours_burned', 0)} GPU-hours of the weekly allowance. "
+            "Not dispatching again until KAGGLE_RESET=1."
+        )
+    return None
+
+
+def reset_guard() -> None:
+    state = _load_state()
+    state["consecutive_timeouts"] = 0
+    state["last_reason"] = ""
+    _save_state(state)
+
+
+# --------------------------------------------------------------------------- engine dataset
+def dataset_metadata(owner: str, name: str) -> dict:
+    return {
+        "title": name,
+        "id": f"{owner}/{name}",
+        "licenses": [{"name": "CC0-1.0"}],
+    }
+
+
+def create_engine_dataset(engine_dir: Path, *, owner: str = "", name: str = "sadtalker-engine",
+                          version_message: str = "SadTalker engine refresh") -> str:
+    """Create (or version) the private dataset holding the SadTalker code and checkpoints.
+
+    Uses the Kaggle CLI, which is the only route that needs nothing but the API token: no browser
+    sign-in, no password. Returns the dataset id, e.g. ``maisoon/sadtalker-engine``.
+    """
+    owner = owner or cfg.KAGGLE_USERNAME
+    if not owner:
+        raise RuntimeError("KAGGLE_USERNAME is required to create the engine dataset")
+    engine_dir = Path(engine_dir)
+    meta_path = engine_dir / "dataset-metadata.json"
+    meta_path.write_text(json.dumps(dataset_metadata(owner, name), indent=2))
+    dataset_id = f"{owner}/{name}"
+    existing = _kaggle(["datasets", "status", dataset_id])
+    if existing.returncode == 0:
+        res = _kaggle(["datasets", "version", "-p", str(engine_dir), "-m", version_message], timeout=1800)
+    else:
+        res = _kaggle(["datasets", "create", "-p", str(engine_dir)], timeout=1800)
+    if res.returncode != 0:
+        raise RuntimeError(f"kaggle datasets create/version failed: {(res.stderr or res.stdout).strip()[:400]}")
+    return dataset_id
+
+
+# --------------------------------------------------------------------------- job building
 def _kernel_source(payload: dict) -> str:
     """The kernel script: decode the payload, run SadTalker per scene, leave clips in /kaggle/working."""
     blob = base64.b64encode(json.dumps(payload).encode()).decode()
@@ -191,6 +284,12 @@ def render(portrait: Path, scenes: list[tuple[str, Path]], work_dir: Path, *, jo
         return None
     if not scenes:
         return None
+    if cfg.KAGGLE_RESET:
+        reset_guard()
+    blocked = quota_guard()
+    if blocked:
+        logger.warning("[kaggle] %s", blocked)
+        return None
 
     timeout = cfg.KAGGLE_KERNEL_TIMEOUT_SEC if timeout is None else timeout
     poll_interval = cfg.KAGGLE_POLL_INTERVAL_SEC if poll_interval is None else poll_interval
@@ -199,6 +298,7 @@ def render(portrait: Path, scenes: list[tuple[str, Path]], work_dir: Path, *, jo
     job_dir = Path(work_dir) / "kaggle_job"
     shutil.rmtree(job_dir, ignore_errors=True)
 
+    started = time.time()
     try:
         build_job(portrait, scenes, job_dir, job_id=job_id)
         progress(67, "Presenter: sending the job to a free Kaggle GPU")
@@ -222,10 +322,17 @@ def render(portrait: Path, scenes: list[tuple[str, Path]], work_dir: Path, *, jo
             break
         if state in ("error", "cancelled"):
             logger.warning("[kaggle] kernel %s ended as %s; using the avatar", slug, state)
+            record_outcome("error", time.time() - started, state)
             return None
         time.sleep(poll_interval)
     else:
-        logger.warning("[kaggle] kernel %s did not finish within %ss; using the avatar", slug, timeout)
+        elapsed = time.time() - started
+        state = record_outcome("timeout", elapsed, f"kernel did not finish within {timeout}s")
+        logger.warning(
+            "[kaggle] kernel %s did not finish within %ss; using the avatar (%s consecutive timeouts, "
+            "~%.2f GPU-hours burned in total)",
+            slug, timeout, state.get("consecutive_timeouts"), state.get("quota_hours_burned", 0.0),
+        )
         return None
 
     try:
@@ -240,6 +347,7 @@ def render(portrait: Path, scenes: list[tuple[str, Path]], work_dir: Path, *, jo
     if clips is None:
         logger.warning("[kaggle] kernel finished but the clips are missing or empty; using the avatar")
         return None
+    record_outcome("complete", time.time() - started)
     progress(70, "Presenter: clips received from Kaggle")
     return clips
 
