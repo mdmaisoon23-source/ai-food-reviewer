@@ -17,6 +17,9 @@ Engines, selected with ``PRESENTER_ENGINE``:
 ``worker``
     POST the portrait and the scene audio to a free-GPU worker (``colab/head_worker.py``)
     reachable at ``TALKING_HEAD_URL``. Same model, someone else's GPU.
+``kaggle``
+    Push one kernel to Mohammed's own free Kaggle GPU (``services/kaggle_dispatch.py``), poll it,
+    and pull the clips back. Nothing has to stay open on his side.
 
 Only the scenes listed in ``PRESENTER_SCENES`` (default ``intro,verdict``) get the presenter;
 the rest of the video stays on B-roll and captions, which also keeps the render cost down.
@@ -36,6 +39,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 import config as cfg
+from services import kaggle_dispatch
 
 ProgressCb = Callable[[int, str], None]
 
@@ -63,7 +67,7 @@ def resolve_engine() -> str:
         if cfg.TALKING_HEAD_URL or cfg.TALKING_HEAD_CMD:
             return "worker"
         return "avatar"
-    if raw in ("sadtalker", "worker", "remote", "cmd"):
+    if raw in ("sadtalker", "worker", "remote", "cmd", "kaggle"):
         return "worker" if raw in ("remote", "cmd") else raw
     return "avatar"
 
@@ -207,6 +211,9 @@ def plan(character_id: str = "arun") -> PresenterPlan:
     elif engine == "worker" and not cfg.TALKING_HEAD_URL and not cfg.TALKING_HEAD_CMD:
         reason = "no TALKING_HEAD_URL / TALKING_HEAD_CMD configured"
         engine = "avatar"
+    elif engine == "kaggle" and not kaggle_dispatch.is_configured():
+        reason = "no Kaggle credentials (KAGGLE_USERNAME / KAGGLE_KEY)"
+        engine = "avatar"
     return PresenterPlan(engine=engine, scenes=scenes if engine != "avatar" else [], portrait=portrait, reason=reason)
 
 
@@ -277,6 +284,17 @@ def render_presenter_clips(
     if not targets:
         print("[presenter] no presenter scene in this script; using cartoon avatar")
         return None
+
+    if p.engine == "kaggle":
+        # One kernel for every presenter scene: pushing a kernel has a fixed cost.
+        progress(67, "Presenter: dispatching to a free Kaggle GPU")
+        return kaggle_dispatch.render(
+            p.portrait,
+            [(sa.scene_id, Path(sa.path)) for sa in targets],
+            work_dir,
+            job_id=work_dir.name,
+            progress=progress,
+        )
 
     clips: dict[str, Path] = {}
     for i, sa in enumerate(targets):
