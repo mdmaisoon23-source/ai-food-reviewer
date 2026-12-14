@@ -77,8 +77,8 @@ the UI and dispatches work elsewhere.
    app uses it through `PRESENTER_ENGINE=worker`. No card, no billing, but the session has to be
    started by hand and dies when the tab closes.
 3. **Kaggle notebooks (fast, unattended).** Free GPU hours, and a "Save & Run All" kernel keeps
-   running after the browser closes. Needs a Kaggle API token in the repo secrets and a small
-   dispatcher. Design below; not built yet.
+   running after the browser closes. Built: `backend/services/kaggle_dispatch.py`, selected with
+   `PRESENTER_ENGINE=kaggle`. Design below.
 
 ### Kaggle dispatcher: design
 
@@ -110,13 +110,32 @@ down, and hands the clips to the normal assembler. Nothing is published anywhere
   to the cartoon avatar and finish the video.
 - GPU quota exhausted: Kaggle reports it in the log; fall back to the cartoon and note the quota
   reset on the job record. A quota failure must never leave a job stuck.
-- Timeout: hard cap of 25 minutes per render (a 40-second review needs about 7). On timeout,
-  cancel the kernel and fall back.
+- Timeout: hard cap of 25 minutes per render (a 40-second review needs about 7). On timeout the
+  dispatcher stops polling and falls back. The Kaggle CLI cannot cancel a running kernel, so that
+  kernel runs to completion in the background and its output is simply never fetched; it costs
+  quota, not correctness.
 - Push rejected (bad token, renamed dataset): record the Kaggle error and fall back. The presenter
   engine is never the reason a video fails.
 - One kernel per job at a time; the existing job queue already serialises renders.
 
 **What it costs.** Zero. 30 GPU-hours a week is roughly 250 reviews at 7 minutes each.
+
+**Turning it on.** Four environment variables and nothing else:
+
+```
+PRESENTER_ENGINE=kaggle
+KAGGLE_USERNAME=<from kaggle.json>
+KAGGLE_KEY=<from kaggle.json>
+KAGGLE_ENGINE_DATASET=<your-user>/sadtalker-engine
+```
+
+Optional: `KAGGLE_POLL_INTERVAL_SEC` (default 30) and `KAGGLE_KERNEL_TIMEOUT_SEC` (default 1500).
+Without credentials the engine reports itself unavailable and the cartoon avatar is used, so a
+half-configured deployment cannot break a render.
+
+**The one manual step.** The `sadtalker-engine` dataset has to exist once: create a private Kaggle
+dataset containing the SadTalker repo plus its `checkpoints/` (the 1.5 GB the CPU path downloads on
+every run). After that, every render just attaches it.
 
 **What is not decided yet.** Whether the clips come back through `kernels output` (simplest) or a
 versioned dataset (survives a kernel timeout), and whether to keep a warm kernel between jobs
