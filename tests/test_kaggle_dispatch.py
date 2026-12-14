@@ -35,6 +35,17 @@ def job_inputs(tmp_path):
     return portrait, [("intro", audio)]
 
 
+def _engine_tree(root):
+    """An engine directory that passes preflight: code, the 256 model, the mapping net."""
+    (root / "src" / "utils").mkdir(parents=True, exist_ok=True)
+    (root / "checkpoints").mkdir(parents=True, exist_ok=True)
+    (root / "inference.py").write_text("# stub")
+    (root / "src" / "utils" / "init_path.py").write_text("# stub")
+    for name in ("SadTalker_V0.0.2_256.safetensors", "mapping_00109-model.pth.tar"):
+        (root / "checkpoints" / name).write_bytes(b"x")
+    return root
+
+
 def _completed(returncode=0, stdout="", stderr=""):
     return subprocess.CompletedProcess(args=["kaggle"], returncode=returncode, stdout=stdout, stderr=stderr)
 
@@ -367,6 +378,8 @@ def test_create_engine_dataset_creates_when_missing(kaggle_creds, tmp_path, monk
             return _completed(returncode=1, stderr="404 Not found")
         return _completed(stdout="created")
 
+    _engine_tree(engine)
+
     monkeypatch.setattr(kaggle_dispatch, "_kaggle", fake_kaggle)
     dataset_id = kaggle_dispatch.create_engine_dataset(engine)
 
@@ -374,13 +387,14 @@ def test_create_engine_dataset_creates_when_missing(kaggle_creds, tmp_path, monk
     assert ["datasets", "create", "-p", str(engine)] in calls
     meta = json.loads((engine / "dataset-metadata.json").read_text())
     assert meta["id"] == "maisoon/sadtalker-engine"
-    assert meta["licenses"] == [{"name": "CC0-1.0"}]
+    assert meta["licenses"][0]["name"] == "other"
+    assert (engine / "NOTICE.md").exists()
 
 
 @pytest.mark.unit
 def test_create_engine_dataset_versions_when_present(kaggle_creds, tmp_path, monkeypatch):
     engine = tmp_path / "SadTalker"
-    engine.mkdir()
+    _engine_tree(engine)
     calls: list[list[str]] = []
 
     def fake_kaggle(args, timeout=300):
@@ -398,8 +412,70 @@ def test_create_engine_dataset_versions_when_present(kaggle_creds, tmp_path, mon
 @pytest.mark.unit
 def test_create_engine_dataset_surfaces_cli_errors(kaggle_creds, tmp_path, monkeypatch):
     engine = tmp_path / "SadTalker"
-    engine.mkdir()
+    _engine_tree(engine)
     monkeypatch.setattr(kaggle_dispatch, "_kaggle",
                         lambda args, timeout=300: _completed(returncode=1, stderr="401 Unauthorized"))
     with pytest.raises(RuntimeError, match="kaggle datasets"):
         kaggle_dispatch.create_engine_dataset(engine)
+
+
+# --------------------------------------------------------------------------- licence and privacy
+@pytest.mark.unit
+def test_kernel_metadata_is_explicitly_private(kaggle_creds, job_inputs, tmp_path):
+    """The kernel embeds the portrait and the scene audio, so it must never be public."""
+    portrait, scenes = job_inputs
+    job_dir = kaggle_dispatch.build_job(portrait, scenes, tmp_path / "job", job_id="abc")
+    meta = json.loads((job_dir / "kernel-metadata.json").read_text())
+    assert meta["is_private"] == "true"
+
+
+@pytest.mark.unit
+def test_dataset_is_not_stamped_with_a_permissive_licence(kaggle_creds, tmp_path):
+    meta = kaggle_dispatch.dataset_metadata("maisoon", "sadtalker-engine")
+    assert meta["licenses"][0]["name"] == "other"
+    assert "Apache-2.0" in meta["licenses"][0]["details"]
+
+
+@pytest.mark.unit
+def test_preflight_flags_missing_engine_files(kaggle_creds, tmp_path):
+    engine = tmp_path / "SadTalker"
+    engine.mkdir()
+    check = kaggle_dispatch.preflight_engine_dir(engine)
+    assert check["ok"] is False
+    assert "inference.py" in check["missing"]
+
+
+@pytest.mark.unit
+def test_preflight_flags_third_party_weights(kaggle_creds, tmp_path):
+    engine = tmp_path / "SadTalker"
+    _engine_tree(engine)
+    assert kaggle_dispatch.preflight_engine_dir(engine)["ok"] is True
+
+    (engine / "checkpoints" / "BFM").mkdir()
+    check = kaggle_dispatch.preflight_engine_dir(engine)
+    assert check["ok"] is False
+    assert any("Basel Face Model" in r for r in check["unclear"])
+
+
+@pytest.mark.unit
+def test_create_engine_dataset_refuses_unclear_weights(kaggle_creds, tmp_path, monkeypatch):
+    engine = tmp_path / "SadTalker"
+    _engine_tree(engine)
+    (engine / "gfpgan" / "weights").mkdir(parents=True)
+
+    called: list = []
+    monkeypatch.setattr(kaggle_dispatch, "_kaggle", lambda args, timeout=300: called.append(args))
+    with pytest.raises(RuntimeError, match="third-party weights"):
+        kaggle_dispatch.create_engine_dataset(engine)
+    assert called == []
+
+
+@pytest.mark.unit
+def test_notice_names_the_third_party_components(kaggle_creds, tmp_path):
+    engine = tmp_path / "SadTalker"
+    engine.mkdir()
+    path = kaggle_dispatch.write_notice(engine)
+    text = path.read_text()
+    assert "Apache-2.0" in text
+    assert "Basel Face Model" in text
+    assert "Nothing of the app owner" in text
