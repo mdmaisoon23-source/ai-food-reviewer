@@ -85,6 +85,10 @@ KAGGLE_ENGINE_DATASET = os.getenv("KAGGLE_ENGINE_DATASET", "")
 KAGGLE_POLL_INTERVAL_SEC = int(os.getenv("KAGGLE_POLL_INTERVAL_SEC", "30"))
 # A 40 s review needs about 7 minutes of T4; 25 minutes is a generous ceiling before falling back.
 KAGGLE_KERNEL_TIMEOUT_SEC = int(os.getenv("KAGGLE_KERNEL_TIMEOUT_SEC", str(25 * 60)))
+# A timed-out kernel keeps running (the CLI cannot cancel it) and burns GPU quota, so after this
+# many timeouts in a row the dispatcher stops trying until it is reset with KAGGLE_RESET=1.
+KAGGLE_MAX_CONSECUTIVE_TIMEOUTS = int(os.getenv("KAGGLE_MAX_CONSECUTIVE_TIMEOUTS", "2"))
+KAGGLE_RESET = os.getenv("KAGGLE_RESET", "") == "1"
 
 # ---- Misc ----
 HTTP_USER_AGENT = "AIFoodReviewerEngine/1.0"
