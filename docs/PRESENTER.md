@@ -145,6 +145,30 @@ kaggle datasets version -p /path/to/SadTalker -m "engine refresh"
 `kaggle_dispatch.create_engine_dataset(dir)` writes the `dataset-metadata.json` and runs whichever
 of those two is needed, so this is one function call. After that every render just attaches it.
 
+**What the dataset may contain, and its licence.** SadTalker's own code and its model release are
+Apache-2.0; the project states it removed the non-commercial restriction it carried earlier. Its
+checkpoint folder, however, also holds files from other projects that SadTalker does not relicense:
+`checkpoints/BFM` (the Basel Face Model, academic / non-commercial upstream), `checkpoints/hub`
+(face-alignment detector weights) and `gfpgan/weights`. Uploading those into a dataset is
+redistribution, which is a sharper question than using them locally.
+
+So the upload carries the Kaggle licence `other` with an explicit description, never a permissive
+licence, and `create_engine_dataset()` refuses to upload at all while any of those three
+directories is present. None of them is needed to render: the run uses the repository code,
+`checkpoints/SadTalker_V0.0.2_256.safetensors` and `checkpoints/mapping_00109-model.pth.tar`
+(`--still` selects that mapping net), and facexlib downloads its own detector weights on first use,
+as the probe run did. Those weights are fetched by the library at runtime rather than
+redistributed here, so the engine directory is trimmed to SadTalker's own files.
+`preflight_engine_dir()` also refuses an engine that is missing any of those four files, because a
+dataset short one of them fails only after it has burned a run. A generated `NOTICE.md` names every
+third-party component, the upstream source, and the fact that nothing of the owner's is in the
+dataset.
+
+**Kernel privacy.** The generated kernel embeds the portrait and the scene audio, so its source
+must stay private. `kernel-metadata.json` sets `is_private` to `true` explicitly rather than
+relying on a default, and the first real push must be checked on the Kaggle page: if the notebook
+is not private, stop and do not run it again until that is fixed.
+
 **Quota guard.** A kernel that times out cannot be cancelled from the CLI, so it keeps running and
 spending his 30 GPU-hours a week. The dispatcher records the outcome of every kernel in
 `data/presenter/kaggle_state.json`: consecutive timeouts and the GPU-hours a timeout burned (the
