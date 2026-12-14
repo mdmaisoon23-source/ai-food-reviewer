@@ -75,6 +75,17 @@ PRESENTER_SPEEDUP = float(os.getenv("PRESENTER_SPEEDUP", "1"))
 PRESENTER_TIMEOUT = int(os.getenv("PRESENTER_TIMEOUT", str(6 * 3600)))
 PRESENTER_WORK_DIR = Path(os.getenv("PRESENTER_WORK_DIR", DATA_DIR / "presenter"))
 
+# ---- Kaggle free-GPU dispatcher (services/kaggle_dispatch.py, docs/PRESENTER.md) ----
+# Credentials come from the user's own kaggle.json (KAGGLE_USERNAME + KAGGLE_KEY), stored in the
+# vault / environment. Without them the kaggle engine is simply unavailable and the avatar is used.
+KAGGLE_USERNAME = os.getenv("KAGGLE_USERNAME", "")
+KAGGLE_KEY = os.getenv("KAGGLE_KEY", "")
+# Private Kaggle dataset holding the SadTalker code and checkpoints, e.g. "user/sadtalker-engine".
+KAGGLE_ENGINE_DATASET = os.getenv("KAGGLE_ENGINE_DATASET", "")
+KAGGLE_POLL_INTERVAL_SEC = int(os.getenv("KAGGLE_POLL_INTERVAL_SEC", "30"))
+# A 40 s review needs about 7 minutes of T4; 25 minutes is a generous ceiling before falling back.
+KAGGLE_KERNEL_TIMEOUT_SEC = int(os.getenv("KAGGLE_KERNEL_TIMEOUT_SEC", str(25 * 60)))
+
 # ---- Misc ----
 HTTP_USER_AGENT = "AIFoodReviewerEngine/1.0"
 CORS_ORIGINS = [o.strip() for o in os.getenv("CORS_ORIGINS", "*").split(",") if o.strip()]
