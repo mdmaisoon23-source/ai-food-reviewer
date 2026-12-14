@@ -125,12 +125,91 @@ def reset_guard() -> None:
 
 
 # --------------------------------------------------------------------------- engine dataset
+# Kaggle's licence enum differs between CLI versions, so "other" with an explicit description is
+# the value that is accepted everywhere. It is also the honest answer: this dataset is not one
+# licence, and stamping a permissive one on it would be a relicensing of files we do not own.
+DATASET_LICENCE = {
+    "name": "other",
+    "details": (
+        "SadTalker code and its own model release are Apache-2.0 "
+        "(https://github.com/OpenTalker/SadTalker, LICENSE included in this dataset). "
+        "Bundled third-party components are not covered by that licence; see NOTICE.md."
+    ),
+}
+
+# Weight files that come from other projects and whose terms are not established by SadTalker's
+# Apache-2.0 claim. The 3DMM library is the Basel Face Model (academic, non-commercial upstream),
+# and the detector weights under checkpoints/hub come from face-alignment. Uploading them into a
+# dataset redistributes them, which is a different question from using them locally.
+UNCLEAR_WEIGHTS = (
+    ("checkpoints/BFM", "Basel Face Model (3DMM): academic / non-commercial upstream terms"),
+    ("checkpoints/hub", "face-alignment (S3FD) face detector weights: upstream terms not stated"),
+    ("gfpgan/weights", "GFPGAN / facexlib weights: upstream terms not stated by SadTalker"),
+)
+
+# What a render actually loads: the repository code, the 256 model, and the mapping net that
+# --still selects. A dataset missing any of these fails only after it has burned a run, so the
+# preflight checks them up front.
+REQUIRED_FILES = (
+    "inference.py",
+    "src/utils/init_path.py",
+    "checkpoints/SadTalker_V0.0.2_256.safetensors",
+    "checkpoints/mapping_00109-model.pth.tar",
+)
+
+
 def dataset_metadata(owner: str, name: str) -> dict:
     return {
         "title": name,
         "id": f"{owner}/{name}",
-        "licenses": [{"name": "CC0-1.0"}],
+        "licenses": [dict(DATASET_LICENCE)],
     }
+
+
+def preflight_engine_dir(engine_dir: Path) -> dict:
+    """What is missing, and which files make the licence unclear.
+
+    ``ok`` is False when the dataset should not be uploaded: either the engine is incomplete or it
+    carries third-party weights whose terms SadTalker's licence does not settle.
+    """
+    engine_dir = Path(engine_dir)
+    missing = [rel for rel in REQUIRED_FILES if not (engine_dir / rel).exists()]
+    unclear = [reason for rel, reason in UNCLEAR_WEIGHTS if (engine_dir / rel).exists()]
+    return {"ok": not missing and not unclear, "missing": missing, "unclear": unclear}
+
+
+def write_notice(engine_dir: Path, *, source: str = "https://github.com/OpenTalker/SadTalker") -> Path:
+    """Write NOTICE.md describing what is in the dataset and what its terms are."""
+    engine_dir = Path(engine_dir)
+    lines = [
+        "# Engine dataset for the AI food reviewer",
+        "",
+        f"Source: {source}",
+        "",
+        "SadTalker is licensed under Apache-2.0. Its LICENSE file is included here unchanged, and",
+        "the project states that it removed the non-commercial restriction it carried earlier.",
+        "",
+        "This dataset is uploaded with the Kaggle licence \"other\" and this description, not a",
+        "permissive licence, because it is not all one licence.",
+        "",
+        "Third-party components that SadTalker lists but does not relicense:",
+        "",
+        "- `checkpoints/BFM` - 3DMM library file (Basel Face Model), academic / non-commercial upstream.",
+        "- `checkpoints/hub` - face detection weights used by face-alignment.",
+        "- `gfpgan/weights` - face detection and enhancement weights from facexlib and gfpgan.",
+        "",
+        "The renderer used here needs none of those three directories. It runs on this repository's",
+        "code plus `checkpoints/SadTalker_V0.0.2_256.safetensors` and",
+        "`checkpoints/mapping_00109-model.pth.tar`; on the first run facexlib downloads its own",
+        "detector weights from its own release URLs, as the probe run did. Those weights are",
+        "therefore not redistributed here.",
+        "",
+        "Nothing of the app owner's is in this dataset: no portraits, no audio, no review videos.",
+        "",
+    ]
+    path = engine_dir / "NOTICE.md"
+    path.write_text("\n".join(lines))
+    return path
 
 
 def create_engine_dataset(engine_dir: Path, *, owner: str = "", name: str = "sadtalker-engine",
@@ -144,6 +223,14 @@ def create_engine_dataset(engine_dir: Path, *, owner: str = "", name: str = "sad
     if not owner:
         raise RuntimeError("KAGGLE_USERNAME is required to create the engine dataset")
     engine_dir = Path(engine_dir)
+    check = preflight_engine_dir(engine_dir)
+    if check["missing"]:
+        raise RuntimeError(f"engine directory is incomplete, missing: {', '.join(check['missing'])}")
+    if check["unclear"]:
+        raise RuntimeError(
+            "refusing to upload third-party weights whose terms are unclear: " + "; ".join(check["unclear"])
+        )
+    write_notice(engine_dir)
     meta_path = engine_dir / "dataset-metadata.json"
     meta_path.write_text(json.dumps(dataset_metadata(owner, name), indent=2))
     dataset_id = f"{owner}/{name}"
@@ -226,6 +313,9 @@ def build_job(portrait: Path, scenes: list[tuple[str, Path]], job_dir: Path, *, 
         "code_file": "kernel.py",
         "language": "python",
         "kernel_type": "script",
+        # The generated kernel embeds the portrait and the scene audio, so it must never be
+        # public. Set explicitly rather than relying on a default; verified on the Kaggle page
+        # after the first real push.
         "is_private": "true",
         "enable_gpu": "true",
         "enable_internet": "true",
