@@ -1,0 +1,297 @@
+"""Tests for the Kaggle free-GPU dispatcher.
+
+No network and no Kaggle CLI: the subprocess boundary is mocked. Covers the happy path plus every
+failure branch in the design (missing credentials, push rejected, kernel error, timeout, missing
+clips, download failure), because each of them has to fall back to the cartoon avatar instead of
+failing the render.
+"""
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+import config as cfg
+from services import kaggle_dispatch, presenter
+from services.tts_service import CaptionChunk, SceneAudio
+
+
+@pytest.fixture
+def kaggle_creds(monkeypatch):
+    monkeypatch.setattr(cfg, "KAGGLE_USERNAME", "maisoon")
+    monkeypatch.setattr(cfg, "KAGGLE_KEY", "secret-key")
+    monkeypatch.setattr(cfg, "KAGGLE_ENGINE_DATASET", "maisoon/sadtalker-engine")
+    return ("maisoon", "secret-key")
+
+
+@pytest.fixture
+def job_inputs(tmp_path):
+    portrait = tmp_path / "presenter.png"
+    portrait.write_bytes(b"\x89PNG\r\n\x1a\nfake")
+    audio = tmp_path / "scene.mp3"
+    audio.write_bytes(b"ID3fakeaudio")
+    return portrait, [("intro", audio)]
+
+
+def _completed(returncode=0, stdout="", stderr=""):
+    return subprocess.CompletedProcess(args=["kaggle"], returncode=returncode, stdout=stdout, stderr=stderr)
+
+
+# --------------------------------------------------------------------------- configuration
+@pytest.mark.unit
+def test_not_configured_without_credentials(monkeypatch):
+    monkeypatch.setattr(cfg, "KAGGLE_USERNAME", "")
+    monkeypatch.setattr(cfg, "KAGGLE_KEY", "")
+    assert kaggle_dispatch.is_configured() is False
+    assert "not configured" in kaggle_dispatch.describe()
+
+
+@pytest.mark.unit
+def test_kernel_slug_is_kaggle_safe():
+    assert kaggle_dispatch.kernel_slug("Job 42/ABC_def") == "presenter-job-42-abc-def"
+    assert kaggle_dispatch.kernel_slug("") == "presenter-job"
+
+
+# --------------------------------------------------------------------------- job building
+@pytest.mark.unit
+def test_build_job_writes_kernel_and_metadata(kaggle_creds, job_inputs, tmp_path):
+    portrait, scenes = job_inputs
+    job_dir = kaggle_dispatch.build_job(portrait, scenes, tmp_path / "job", job_id="abc123")
+
+    meta = json.loads((job_dir / "kernel-metadata.json").read_text())
+    assert meta["id"] == "maisoon/presenter-abc123"
+    assert meta["code_file"] == "kernel.py"
+    assert meta["enable_gpu"] == "true"
+    assert meta["enable_internet"] == "true"
+    assert meta["is_private"] == "true"
+    assert meta["dataset_sources"] == ["maisoon/sadtalker-engine"]
+
+    source = (job_dir / "kernel.py").read_text()
+    assert "inference.py" in source
+    assert "--still" in source
+    assert "clip_" in source
+
+
+@pytest.mark.unit
+def test_build_job_embeds_the_audio_and_portrait(kaggle_creds, job_inputs, tmp_path):
+    import base64
+    import json
+    import re
+
+    portrait, scenes = job_inputs
+    job_dir = kaggle_dispatch.build_job(portrait, scenes, tmp_path / "job", job_id="abc")
+    source = (job_dir / "kernel.py").read_text()
+    blob = re.search(r"base64\.b64decode\('([^']+)'\)", source).group(1)
+    payload = json.loads(base64.b64decode(blob).decode())
+    assert base64.b64decode(payload["portrait"]) == portrait.read_bytes()
+    assert base64.b64decode(payload["scenes"]["intro"]) == scenes[0][1].read_bytes()
+
+
+# --------------------------------------------------------------------------- status parsing
+@pytest.mark.unit
+@pytest.mark.parametrize("raw,expected", [
+    ('maisoon/presenter-abc has status "complete"', "complete"),
+    ('maisoon/presenter-abc has status "running"', "running"),
+    ('maisoon/presenter-abc has status "error"', "error"),
+    ('KernelWorkerStatus.CANCEL_ACKNOWLEDGED', "unknown"),
+])
+def test_status_parsing(kaggle_creds, monkeypatch, raw, expected):
+    monkeypatch.setattr(kaggle_dispatch, "_kaggle", lambda args, timeout=300: _completed(stdout=raw))
+    assert kaggle_dispatch.status("presenter-abc") == expected
+
+
+# --------------------------------------------------------------------------- happy path
+@pytest.mark.unit
+def test_render_happy_path_returns_clips(kaggle_creds, job_inputs, tmp_path, monkeypatch):
+    portrait, scenes = job_inputs
+    calls: list[list[str]] = []
+
+    def fake_kaggle(args, timeout=300):
+        calls.append(args)
+        if args[:2] == ["kernels", "push"]:
+            return _completed(stdout="Kernel version pushed")
+        if args[:2] == ["kernels", "status"]:
+            return _completed(stdout='maisoon/presenter-job has status "complete"')
+        if args[:2] == ["kernels", "output"]:
+            out_dir = Path(args[args.index("-p") + 1])
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / "clip_intro.mp4").write_bytes(b"x" * 5000)
+            return _completed(stdout="downloaded")
+        raise AssertionError(args)
+
+    monkeypatch.setattr(kaggle_dispatch, "_kaggle", fake_kaggle)
+    clips = kaggle_dispatch.render(portrait, scenes, tmp_path / "work", job_id="job-1",
+                                   timeout=30, poll_interval=0)
+
+    assert clips is not None
+    assert set(clips) == {"intro"}
+    assert clips["intro"].stat().st_size >= 1000
+    assert [c[:2] for c in calls] == [["kernels", "push"], ["kernels", "status"], ["kernels", "output"]]
+
+
+@pytest.mark.unit
+def test_render_polls_until_complete(kaggle_creds, job_inputs, tmp_path, monkeypatch):
+    portrait, scenes = job_inputs
+    states = iter(["queued", "running", "complete"])
+
+    def fake_kaggle(args, timeout=300):
+        if args[:2] == ["kernels", "push"]:
+            return _completed()
+        if args[:2] == ["kernels", "status"]:
+            return _completed(stdout=f'maisoon/presenter-job has status "{next(states)}"')
+        out_dir = Path(args[args.index("-p") + 1])
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "clip_intro.mp4").write_bytes(b"x" * 5000)
+        return _completed()
+
+    monkeypatch.setattr(kaggle_dispatch, "_kaggle", fake_kaggle)
+    seen: list[str] = []
+    clips = kaggle_dispatch.render(portrait, scenes, tmp_path / "work", job_id="job-2",
+                                   timeout=30, poll_interval=0,
+                                   progress=lambda p, s: seen.append(s))
+    assert clips is not None
+    assert any("queued" in s for s in seen)
+    assert any("running" in s for s in seen)
+
+
+# --------------------------------------------------------------------------- failure branches
+@pytest.mark.unit
+def test_render_returns_none_without_credentials(job_inputs, tmp_path, monkeypatch):
+    monkeypatch.setattr(cfg, "KAGGLE_USERNAME", "")
+    monkeypatch.setattr(cfg, "KAGGLE_KEY", "")
+    portrait, scenes = job_inputs
+    assert kaggle_dispatch.render(portrait, scenes, tmp_path) is None
+
+
+@pytest.mark.unit
+def test_render_falls_back_when_push_fails(kaggle_creds, job_inputs, tmp_path, monkeypatch):
+    portrait, scenes = job_inputs
+    monkeypatch.setattr(kaggle_dispatch, "_kaggle",
+                        lambda args, timeout=300: _completed(returncode=1, stderr="403 Forbidden"))
+    assert kaggle_dispatch.render(portrait, scenes, tmp_path / "work", job_id="j", timeout=5) is None
+
+
+@pytest.mark.unit
+def test_render_falls_back_when_kernel_errors(kaggle_creds, job_inputs, tmp_path, monkeypatch):
+    portrait, scenes = job_inputs
+
+    def fake_kaggle(args, timeout=300):
+        if args[:2] == ["kernels", "status"]:
+            return _completed(stdout='maisoon/presenter-job has status "error"')
+        return _completed()
+
+    monkeypatch.setattr(kaggle_dispatch, "_kaggle", fake_kaggle)
+    assert kaggle_dispatch.render(portrait, scenes, tmp_path / "work", job_id="j",
+                                  timeout=30, poll_interval=0) is None
+
+
+@pytest.mark.unit
+def test_render_falls_back_on_timeout(kaggle_creds, job_inputs, tmp_path, monkeypatch):
+    portrait, scenes = job_inputs
+    monkeypatch.setattr(kaggle_dispatch, "_kaggle",
+                        lambda args, timeout=300: _completed(stdout='maisoon/x has status "running"'))
+    assert kaggle_dispatch.render(portrait, scenes, tmp_path / "work", job_id="j",
+                                  timeout=0.2, poll_interval=0) is None
+
+
+@pytest.mark.unit
+def test_render_falls_back_when_clips_are_missing(kaggle_creds, job_inputs, tmp_path, monkeypatch):
+    portrait, scenes = job_inputs
+
+    def fake_kaggle(args, timeout=300):
+        if args[:2] == ["kernels", "status"]:
+            return _completed(stdout='maisoon/x has status "complete"')
+        if args[:2] == ["kernels", "output"]:
+            out_dir = Path(args[args.index("-p") + 1])
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / "unrelated.txt").write_text("nothing here")
+            return _completed()
+        return _completed()
+
+    monkeypatch.setattr(kaggle_dispatch, "_kaggle", fake_kaggle)
+    assert kaggle_dispatch.render(portrait, scenes, tmp_path / "work", job_id="j",
+                                  timeout=30, poll_interval=0) is None
+
+
+@pytest.mark.unit
+def test_render_falls_back_when_output_download_fails(kaggle_creds, job_inputs, tmp_path, monkeypatch):
+    portrait, scenes = job_inputs
+
+    def fake_kaggle(args, timeout=300):
+        if args[:2] == ["kernels", "status"]:
+            return _completed(stdout='maisoon/x has status "complete"')
+        if args[:2] == ["kernels", "output"]:
+            return _completed(returncode=1, stderr="404")
+        return _completed()
+
+    monkeypatch.setattr(kaggle_dispatch, "_kaggle", fake_kaggle)
+    assert kaggle_dispatch.render(portrait, scenes, tmp_path / "work", job_id="j",
+                                  timeout=30, poll_interval=0) is None
+
+
+@pytest.mark.unit
+def test_empty_clip_is_treated_as_failure(tmp_path):
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "clip_intro.mp4").write_bytes(b"tiny")
+    assert kaggle_dispatch.collect_clips(out, ["intro"]) is None
+
+
+# --------------------------------------------------------------------------- presenter wiring
+@pytest.mark.unit
+def test_presenter_selects_the_kaggle_engine(monkeypatch, kaggle_creds, tmp_path):
+    portrait = tmp_path / "presenter.png"
+    portrait.write_bytes(b"\x89PNG")
+    monkeypatch.setattr(cfg, "PRESENTER_ENGINE", "kaggle")
+    monkeypatch.setattr(cfg, "PRESENTER_SCENES", "intro,verdict")
+    monkeypatch.setattr(presenter, "portrait_path", lambda: portrait)
+
+    plan = presenter.plan()
+    assert plan.engine == "kaggle"
+    assert plan.enabled is True
+
+
+@pytest.mark.unit
+def test_presenter_disables_kaggle_without_credentials(monkeypatch, tmp_path):
+    portrait = tmp_path / "presenter.png"
+    portrait.write_bytes(b"\x89PNG")
+    monkeypatch.setattr(cfg, "PRESENTER_ENGINE", "kaggle")
+    monkeypatch.setattr(cfg, "KAGGLE_USERNAME", "")
+    monkeypatch.setattr(cfg, "KAGGLE_KEY", "")
+    monkeypatch.setattr(presenter, "portrait_path", lambda: portrait)
+
+    plan = presenter.plan()
+    assert plan.engine == "avatar"
+    assert "Kaggle" in plan.reason
+
+
+@pytest.mark.unit
+def test_presenter_batches_all_scenes_into_one_kernel(monkeypatch, kaggle_creds, tmp_path):
+    portrait = tmp_path / "presenter.png"
+    portrait.write_bytes(b"\x89PNG")
+    monkeypatch.setattr(cfg, "PRESENTER_ENGINE", "kaggle")
+    monkeypatch.setattr(cfg, "PRESENTER_SCENES", "intro,verdict")
+    monkeypatch.setattr(presenter, "portrait_path", lambda: portrait)
+
+    captured: dict = {}
+
+    def fake_render(portrait_arg, scenes_arg, work_dir, job_id="", progress=None, **kwargs):
+        captured["scenes"] = [sid for sid, _ in scenes_arg]
+        return {sid: tmp_path / f"{sid}.mp4" for sid, _ in scenes_arg}
+
+    monkeypatch.setattr(kaggle_dispatch, "render", fake_render)
+
+    audio_a = tmp_path / "a.mp3"
+    audio_a.write_bytes(b"x")
+    audio_b = tmp_path / "b.mp3"
+    audio_b.write_bytes(b"x")
+    clips = presenter.render_presenter_clips("arun", [
+        SceneAudio("intro", audio_a, 1.0, [CaptionChunk(0, 1.0, "a")]),
+        SceneAudio("tasting", audio_b, 1.0, [CaptionChunk(0, 1.0, "b")]),
+        SceneAudio("verdict", audio_b, 1.0, [CaptionChunk(0, 1.0, "c")]),
+    ], tmp_path / "work")
+
+    assert clips is not None
+    assert captured["scenes"] == ["intro", "verdict"]
