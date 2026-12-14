@@ -159,9 +159,12 @@ REQUIRED_FILES = (
 
 
 def dataset_metadata(owner: str, name: str) -> dict:
+    # Kaggle datasets are private unless created with --public, and create_engine_dataset never
+    # passes it. "isPrivate" is stated here as well so the intent is in the file, not a default.
     return {
         "title": name,
         "id": f"{owner}/{name}",
+        "isPrivate": True,
         "licenses": [dict(DATASET_LICENCE)],
     }
 
