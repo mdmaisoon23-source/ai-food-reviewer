@@ -437,6 +437,13 @@ def test_dataset_is_not_stamped_with_a_permissive_licence(kaggle_creds, tmp_path
 
 
 @pytest.mark.unit
+def test_engine_dataset_is_private(kaggle_creds, tmp_path):
+    """The engine dataset is only the SadTalker files, but it is still stated private, not defaulted."""
+    meta = kaggle_dispatch.dataset_metadata("maisoon", "sadtalker-engine")
+    assert meta["isPrivate"] is True
+
+
+@pytest.mark.unit
 def test_preflight_flags_missing_engine_files(kaggle_creds, tmp_path):
     engine = tmp_path / "SadTalker"
     engine.mkdir()
