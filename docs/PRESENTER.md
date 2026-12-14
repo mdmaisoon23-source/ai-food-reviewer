@@ -133,9 +133,24 @@ Optional: `KAGGLE_POLL_INTERVAL_SEC` (default 30) and `KAGGLE_KERNEL_TIMEOUT_SEC
 Without credentials the engine reports itself unavailable and the cartoon avatar is used, so a
 half-configured deployment cannot break a render.
 
-**The one manual step.** The `sadtalker-engine` dataset has to exist once: create a private Kaggle
-dataset containing the SadTalker repo plus its `checkpoints/` (the 1.5 GB the CPU path downloads on
-every run). After that, every render just attaches it.
+**The one-time dataset.** The `sadtalker-engine` dataset has to exist once: the SadTalker repo plus
+its `checkpoints/` (the 1.5 GB the CPU path downloads on every run). The token is enough to create
+it, no browser sign-in:
+
+```
+kaggle datasets create -p /path/to/SadTalker      # first time
+kaggle datasets version -p /path/to/SadTalker -m "engine refresh"
+```
+
+`kaggle_dispatch.create_engine_dataset(dir)` writes the `dataset-metadata.json` and runs whichever
+of those two is needed, so this is one function call. After that every render just attaches it.
+
+**Quota guard.** A kernel that times out cannot be cancelled from the CLI, so it keeps running and
+spending his 30 GPU-hours a week. The dispatcher records the outcome of every kernel in
+`data/presenter/kaggle_state.json`: consecutive timeouts and the GPU-hours a timeout burned (the
+time waited, which is a lower bound on what the kernel actually used). After
+`KAGGLE_MAX_CONSECUTIVE_TIMEOUTS` (default 2) timeouts in a row it stops dispatching altogether and
+says so, so a broken job cannot eat the week's allowance. `KAGGLE_RESET=1` clears the streak.
 
 **What is not decided yet.** Whether the clips come back through `kernels output` (simplest) or a
 versioned dataset (survives a kernel timeout), and whether to keep a warm kernel between jobs
