@@ -7,3 +7,5 @@ gTTS>=2.5
 numpy>=1.26
 Pillow>=10.3
 python-dotenv>=1.0
+# Kaggle CLI, used by services/kaggle_dispatch.py to render the presenter on a free GPU
+kaggle>=1.6
