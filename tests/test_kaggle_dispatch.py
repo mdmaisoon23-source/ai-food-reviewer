@@ -295,3 +295,111 @@ def test_presenter_batches_all_scenes_into_one_kernel(monkeypatch, kaggle_creds,
 
     assert clips is not None
     assert captured["scenes"] == ["intro", "verdict"]
+
+
+# --------------------------------------------------------------------------- quota guard
+@pytest.mark.unit
+def test_timeouts_trip_the_guard_and_track_quota(tmp_path, monkeypatch):
+    monkeypatch.setattr(cfg, "PRESENTER_WORK_DIR", tmp_path / "presenter")
+    monkeypatch.setattr(cfg, "KAGGLE_MAX_CONSECUTIVE_TIMEOUTS", 2)
+
+    assert kaggle_dispatch.quota_guard() is None
+    kaggle_dispatch.record_outcome("timeout", 1500, "kernel did not finish")
+    assert kaggle_dispatch.quota_guard() is None
+    state = kaggle_dispatch.record_outcome("timeout", 1500, "kernel did not finish")
+
+    assert state["consecutive_timeouts"] == 2
+    assert state["quota_hours_burned"] == pytest.approx(0.834, abs=0.002)
+    blocked = kaggle_dispatch.quota_guard()
+    assert blocked and "KAGGLE_RESET" in blocked
+
+
+@pytest.mark.unit
+def test_success_resets_the_timeout_streak(tmp_path, monkeypatch):
+    monkeypatch.setattr(cfg, "PRESENTER_WORK_DIR", tmp_path / "presenter")
+    monkeypatch.setattr(cfg, "KAGGLE_MAX_CONSECUTIVE_TIMEOUTS", 2)
+    kaggle_dispatch.record_outcome("timeout", 60)
+    kaggle_dispatch.record_outcome("complete", 30)
+    assert kaggle_dispatch.quota_guard() is None
+
+
+@pytest.mark.unit
+def test_render_refuses_to_push_when_the_guard_is_tripped(kaggle_creds, job_inputs, tmp_path, monkeypatch):
+    monkeypatch.setattr(cfg, "PRESENTER_WORK_DIR", tmp_path / "presenter")
+    monkeypatch.setattr(cfg, "KAGGLE_MAX_CONSECUTIVE_TIMEOUTS", 2)
+    monkeypatch.setattr(cfg, "KAGGLE_RESET", "")
+    kaggle_dispatch.record_outcome("timeout", 600)
+    kaggle_dispatch.record_outcome("timeout", 600)
+
+    pushed: list = []
+    monkeypatch.setattr(kaggle_dispatch, "_kaggle", lambda args, timeout=300: pushed.append(args))
+
+    portrait, scenes = job_inputs
+    assert kaggle_dispatch.render(portrait, scenes, tmp_path / "work", job_id="j") is None
+    assert pushed == []
+
+
+@pytest.mark.unit
+def test_kaggle_reset_clears_the_guard(kaggle_creds, job_inputs, tmp_path, monkeypatch):
+    monkeypatch.setattr(cfg, "PRESENTER_WORK_DIR", tmp_path / "presenter")
+    monkeypatch.setattr(cfg, "KAGGLE_MAX_CONSECUTIVE_TIMEOUTS", 1)
+    kaggle_dispatch.record_outcome("timeout", 60)
+    assert kaggle_dispatch.quota_guard() is not None
+
+    monkeypatch.setattr(cfg, "KAGGLE_RESET", "1")
+    monkeypatch.setattr(kaggle_dispatch, "_kaggle",
+                        lambda args, timeout=300: _completed(stdout='maisoon/x has status "error"'))
+    portrait, scenes = job_inputs
+    kaggle_dispatch.render(portrait, scenes, tmp_path / "work", job_id="j", timeout=1, poll_interval=0)
+    assert kaggle_dispatch._load_state().get("consecutive_timeouts") == 0
+
+
+# --------------------------------------------------------------------------- engine dataset
+@pytest.mark.unit
+def test_create_engine_dataset_creates_when_missing(kaggle_creds, tmp_path, monkeypatch):
+    engine = tmp_path / "SadTalker"
+    engine.mkdir()
+    calls: list[list[str]] = []
+
+    def fake_kaggle(args, timeout=300):
+        calls.append(args)
+        if args[:2] == ["datasets", "status"]:
+            return _completed(returncode=1, stderr="404 Not found")
+        return _completed(stdout="created")
+
+    monkeypatch.setattr(kaggle_dispatch, "_kaggle", fake_kaggle)
+    dataset_id = kaggle_dispatch.create_engine_dataset(engine)
+
+    assert dataset_id == "maisoon/sadtalker-engine"
+    assert ["datasets", "create", "-p", str(engine)] in calls
+    meta = json.loads((engine / "dataset-metadata.json").read_text())
+    assert meta["id"] == "maisoon/sadtalker-engine"
+    assert meta["licenses"] == [{"name": "CC0-1.0"}]
+
+
+@pytest.mark.unit
+def test_create_engine_dataset_versions_when_present(kaggle_creds, tmp_path, monkeypatch):
+    engine = tmp_path / "SadTalker"
+    engine.mkdir()
+    calls: list[list[str]] = []
+
+    def fake_kaggle(args, timeout=300):
+        calls.append(args)
+        if args[:2] == ["datasets", "status"]:
+            return _completed(returncode=0, stdout="ready")
+        return _completed(stdout="versioned")
+
+    monkeypatch.setattr(kaggle_dispatch, "_kaggle", fake_kaggle)
+    kaggle_dispatch.create_engine_dataset(engine, version_message="refresh")
+    assert any(c[:2] == ["datasets", "version"] for c in calls)
+    assert not any(c[:2] == ["datasets", "create"] for c in calls)
+
+
+@pytest.mark.unit
+def test_create_engine_dataset_surfaces_cli_errors(kaggle_creds, tmp_path, monkeypatch):
+    engine = tmp_path / "SadTalker"
+    engine.mkdir()
+    monkeypatch.setattr(kaggle_dispatch, "_kaggle",
+                        lambda args, timeout=300: _completed(returncode=1, stderr="401 Unauthorized"))
+    with pytest.raises(RuntimeError, match="kaggle datasets"):
+        kaggle_dispatch.create_engine_dataset(engine)
